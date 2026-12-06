@@ -13,7 +13,7 @@
     "build:examples": "pnpm --filter minimal-plugin build && pnpm --filter minimal-react-plugin build && pnpm --filter minimal-shell build",
     "dev:examples": "pnpm build && pnpm --filter minimal-plugin build && pnpm --filter minimal-react-plugin build && pnpm --filter minimal-shell dev",
     "test": "vitest run",
-    "test:e2e": "pnpm build:fixtures && playwright test",
+    "test:e2e": "pnpm build:fixtures && pnpm --filter minimal-plugin build && playwright test",
     "typecheck": "pnpm --filter @oaksjs/plugin typecheck && pnpm --filter @oaksjs/shell typecheck && pnpm --filter @oaksjs/datasource typecheck && pnpm --filter @oaksjs/devtools typecheck",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
