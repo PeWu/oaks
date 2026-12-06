@@ -1,0 +1,27 @@
+0 HEAD
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Łukasz /Kowalski/
+1 SEX M
+1 BIRT
+2 DATE 14 MAY 1950
+2 PLAC Kraków
+1 FAMC @F1@
+1 WWW https://example.org/lukasz
+1 OBJE @O1@
+0 @I2@ INDI
+1 NAME Piotr /Kowalski/
+1 SEX M
+1 FAMS @F1@
+0 @I3@ INDI
+1 NAME Anna /Nowak/
+1 SEX F
+1 FAMS @F1@
+0 @F1@ FAM
+1 HUSB @I2@
+1 WIFE @I3@
+1 CHIL @I1@
+0 @O1@ OBJE
+1 FILE media/lukasz.png
+2 FORM png
+0 TRLR

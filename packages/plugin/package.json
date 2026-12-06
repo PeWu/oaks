@@ -1,0 +1,73 @@
+{
+  "name": "@oaksjs/plugin",
+  "version": "0.1.0",
+  "description": "Zero-dependency OAKS v1 plugin SDK, protocol types, and manifest schema",
+  "type": "module",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/PeWu/oaks#readme",
+  "bugs": {
+    "url": "https://github.com/PeWu/oaks/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PeWu/oaks.git",
+    "directory": "packages/plugin"
+  },
+  "keywords": [
+    "oaks",
+    "genealogy",
+    "family-tree",
+    "gedcom",
+    "wikitree",
+    "visualization",
+    "plugin",
+    "sdk"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./types": {
+      "types": "./dist/types.d.ts",
+      "default": "./dist/types.js"
+    },
+    "./manifest": {
+      "types": "./dist/manifest-validator.d.ts",
+      "default": "./dist/manifest-validator.js"
+    },
+    "./helpers": {
+      "types": "./dist/helpers.d.ts",
+      "default": "./dist/helpers.js"
+    },
+    "./assets": {
+      "types": "./assets.d.ts",
+      "default": "./assets.js"
+    },
+    "./manifest-schema": "./schemas/manifest.v1.schema.json"
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.test.*",
+    "schemas",
+    "assets.d.ts",
+    "assets.js"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

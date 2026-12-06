@@ -1,0 +1,521 @@
+import fs from 'node:fs';
+import 'fake-indexeddb/auto';
+import { zipSync, strToU8 } from 'fflate';
+import { describe, expect, it, vi } from 'vitest';
+import type { WikiTreePerson } from '@oaksjs/plugin/types';
+import { convertSubgraph, type DataSource } from '@oaksjs/shell';
+import { GedcomDataSource } from './gedcom-source.js';
+import { loadGedcomFromUrl, normalizeGedcomUrl } from './gedcom-url-source.js';
+import { LocalTreeStore } from './indexeddb-store.js';
+import { isValidWikiTreeId, WikiTreeDataSource } from './wikitree-source.js';
+
+/**
+ * 3-generation synthetic GEDCOM fixture:
+ * Grandparents: I4 (Jan Sr) + I5 (Maria) -> F2 -> Child I2 (Piotr)
+ * Parents:      I2 (Piotr) + I3 (Anna)   -> F1 -> Children I1 (Łukasz), I6 (Katarzyna)
+ * Child:        I1 (Łukasz) + I7 (Ewa)   -> F3 -> Child I8 (Marek)
+ */
+const SAMPLE_GEDCOM = fs.readFileSync(
+  new URL('./fixtures/sample-tree.ged', import.meta.url),
+  'utf8',
+);
+
+/**
+ * Shared DataSource Conformance Suite verifying exact OAKS v1 contracts
+ * across every DataSource implementation.
+ */
+function runDataSourceConformanceSuite(
+  name: string,
+  createDs: () => Promise<DataSource>,
+  ids: {
+    rootId: string;
+    parentIds: string[];
+    grandparentIds: string[];
+    childIds: string[];
+    spouseIds: string[];
+    expectCompleteGetAll: boolean;
+  },
+) {
+  describe(`DataSource Conformance Suite: ${name}`, () => {
+    it('enforces exact getAncestors generation semantics (0, 1, 2) and unfetched frontiers', async () => {
+      const ds = await createDs();
+      try {
+        const g0 = convertSubgraph(
+          await ds.getAncestors({ personId: ids.rootId, generations: 0 }),
+          'simple',
+        );
+        expect(g0.data.individuals.map((i) => i.id)).toEqual([ids.rootId]);
+        // Frontier check: root still references its parent family ID even though family wasn't fetched
+        expect(g0.data.individuals[0]!.famc.length).toBeGreaterThan(0);
+
+        const g1 = convertSubgraph(
+          await ds.getAncestors({ personId: ids.rootId, generations: 1 }),
+          'simple',
+        );
+        const g1Ids = new Set(g1.data.individuals.map((i) => i.id));
+        expect(g1Ids.has(ids.rootId)).toBe(true);
+        for (const p of ids.parentIds) expect(g1Ids.has(p)).toBe(true);
+        for (const gp of ids.grandparentIds) expect(g1Ids.has(gp)).toBe(false);
+
+        const g2 = convertSubgraph(
+          await ds.getAncestors({ personId: ids.rootId, generations: 2 }),
+          'simple',
+        );
+        const g2Ids = new Set(g2.data.individuals.map((i) => i.id));
+        for (const gp of ids.grandparentIds) expect(g2Ids.has(gp)).toBe(true);
+      } finally {
+        ds.dispose();
+      }
+    });
+
+    it('enforces exact getDescendants generation semantics (0, 1)', async () => {
+      const ds = await createDs();
+      try {
+        const d0 = convertSubgraph(
+          await ds.getDescendants({ personId: ids.rootId, generations: 0 }),
+          'simple',
+        );
+        expect(d0.data.individuals.map((i) => i.id)).toEqual([ids.rootId]);
+
+        const d1 = convertSubgraph(
+          await ds.getDescendants({ personId: ids.rootId, generations: 1 }),
+          'simple',
+        );
+        const d1Ids = new Set(d1.data.individuals.map((i) => i.id));
+        expect(d1Ids.has(ids.rootId)).toBe(true);
+        for (const ch of ids.childIds) expect(d1Ids.has(ch)).toBe(true);
+        for (const sp of ids.spouseIds) expect(d1Ids.has(sp)).toBe(true);
+      } finally {
+        ds.dispose();
+      }
+    });
+
+    it('enforces getPeople depth: 0 vs depth: 1 relation flags', async () => {
+      const ds = await createDs();
+      try {
+        const p0 = convertSubgraph(await ds.getPeople({ ids: [ids.rootId], depth: 0 }), 'simple');
+        expect(p0.data.individuals.map((i) => i.id)).toEqual([ids.rootId]);
+
+        const p1 = convertSubgraph(
+          await ds.getPeople({ ids: [ids.rootId], depth: 1, includeParents: true }),
+          'simple',
+        );
+        const p1Ids = new Set(p1.data.individuals.map((i) => i.id));
+        expect(p1Ids.has(ids.rootId)).toBe(true);
+        for (const p of ids.parentIds) expect(p1Ids.has(p)).toBe(true);
+      } finally {
+        ds.dispose();
+      }
+    });
+
+    it('respects AbortSignal cancellation', async () => {
+      const ds = await createDs();
+      try {
+        const ac = new AbortController();
+        ac.abort();
+        await expect(
+          ds.getAncestors({ personId: ids.rootId, generations: 2 }, { signal: ac.signal }),
+        ).rejects.toThrow();
+      } finally {
+        ds.dispose();
+      }
+    });
+
+    it('returns expected getAll complete flag and scope', async () => {
+      const ds = await createDs();
+      try {
+        const all = await ds.getAll({ rootPersonId: ids.rootId });
+        expect(all.complete).toBe(ids.expectCompleteGetAll);
+        if (!ids.expectCompleteGetAll) {
+          expect(all.scope?.truncated).toBe(true);
+        }
+      } finally {
+        ds.dispose();
+      }
+    });
+  });
+}
+
+// 1. Conformance for GEDCOM / GEDZIP DataSource
+runDataSourceConformanceSuite(
+  'GedcomDataSource',
+  async () =>
+    new GedcomDataSource({ id: 'ged-test', label: 'Test GED', gedcomText: SAMPLE_GEDCOM }),
+  {
+    rootId: 'I1',
+    parentIds: ['I2', 'I3'],
+    grandparentIds: ['I4', 'I5'],
+    childIds: ['I8'],
+    spouseIds: ['I7'],
+    expectCompleteGetAll: true,
+  },
+);
+
+// 2. Conformance for GEDCOM URL DataSource (mocked fetch)
+runDataSourceConformanceSuite(
+  'GedcomUrlDataSource',
+  async () => {
+    const res = await loadGedcomFromUrl({
+      url: 'https://example.test/sample.ged',
+      fetchImpl: (async () =>
+        new Response(SAMPLE_GEDCOM, { status: 200 })) as unknown as typeof fetch,
+    });
+    return res.dataSource;
+  },
+  {
+    rootId: 'I1',
+    parentIds: ['I2', 'I3'],
+    grandparentIds: ['I4', 'I5'],
+    childIds: ['I8'],
+    spouseIds: ['I7'],
+    expectCompleteGetAll: true,
+  },
+);
+
+// 3. Conformance for WikiTreeDataSource (mocked WikiTree API)
+const mockWikiTreeDb: Record<string, WikiTreePerson> = {
+  'Kowalski-1': {
+    Id: 1,
+    Name: 'Kowalski-1',
+    FirstName: 'Lukasz',
+    LastNameAtBirth: 'Kowalski',
+    Gender: 'Male',
+    Father: 2,
+    Mother: 3,
+    PhotoData: { url: '/photo.php/thumb/1.jpg', type: 'image/jpeg' },
+    Spouses: { '7': { Id: 7, Name: 'Zielinska-1', FirstName: 'Ewa', Gender: 'Female' } },
+    Children: {
+      '8': { Id: 8, Name: 'Kowalski-8', FirstName: 'Marek', Gender: 'Male', Father: 1, Mother: 7 },
+    },
+    Parents: {
+      '2': { Id: 2, Name: 'Kowalski-2', FirstName: 'Piotr', Gender: 'Male', Father: 4, Mother: 5 },
+      '3': { Id: 3, Name: 'Nowak-3', FirstName: 'Anna', Gender: 'Female' },
+    },
+  },
+  'Kowalski-2': {
+    Id: 2,
+    Name: 'Kowalski-2',
+    FirstName: 'Piotr',
+    LastNameAtBirth: 'Kowalski',
+    Gender: 'Male',
+    Father: 4,
+    Mother: 5,
+    Parents: {
+      '4': { Id: 4, Name: 'Kowalski-4', FirstName: 'Jan', Gender: 'Male' },
+      '5': { Id: 5, Name: 'Wisniewska-5', FirstName: 'Maria', Gender: 'Female' },
+    },
+  },
+  'Nowak-3': {
+    Id: 3,
+    Name: 'Nowak-3',
+    FirstName: 'Anna',
+    LastNameAtBirth: 'Nowak',
+    Gender: 'Female',
+  },
+  'Kowalski-4': {
+    Id: 4,
+    Name: 'Kowalski-4',
+    FirstName: 'Jan',
+    LastNameAtBirth: 'Kowalski',
+    Gender: 'Male',
+  },
+  'Wisniewska-5': {
+    Id: 5,
+    Name: 'Wisniewska-5',
+    FirstName: 'Maria',
+    LastNameAtBirth: 'Wisniewska',
+    Gender: 'Female',
+  },
+  'Zielinska-1': {
+    Id: 7,
+    Name: 'Zielinska-1',
+    FirstName: 'Ewa',
+    LastNameAtBirth: 'Zielinska',
+    Gender: 'Female',
+  },
+  'Kowalski-8': {
+    Id: 8,
+    Name: 'Kowalski-8',
+    FirstName: 'Marek',
+    LastNameAtBirth: 'Kowalski',
+    Gender: 'Male',
+    Father: 1,
+    Mother: 7,
+  },
+};
+
+const TEST_CORS_PROXY = 'https://proxy.example/';
+
+function createMockWikiTreeFetch(): typeof fetch {
+  return (async (input: RequestInfo | URL) => {
+    const urlStr = String(input);
+    const parsed = new URL(urlStr.replace(TEST_CORS_PROXY, ''));
+    const action = parsed.searchParams.get('action');
+    if (action === 'getPeople') {
+      const keys = (parsed.searchParams.get('keys') ?? '').split(',');
+      const anc = Number(parsed.searchParams.get('ancestors') ?? '0');
+      const desc = Number(parsed.searchParams.get('descendants') ?? '0');
+      const out: Record<string, WikiTreePerson> = {};
+      for (const k of keys) {
+        if (mockWikiTreeDb[k]) out[k] = mockWikiTreeDb[k]!;
+      }
+      if (anc > 0) {
+        out['Kowalski-2'] = mockWikiTreeDb['Kowalski-2']!;
+        out['Nowak-3'] = mockWikiTreeDb['Nowak-3']!;
+        if (anc >= 2) {
+          out['Kowalski-4'] = mockWikiTreeDb['Kowalski-4']!;
+          out['Wisniewska-5'] = mockWikiTreeDb['Wisniewska-5']!;
+        }
+      }
+      if (desc > 0) {
+        out['Zielinska-1'] = mockWikiTreeDb['Zielinska-1']!;
+        out['Kowalski-8'] = mockWikiTreeDb['Kowalski-8']!;
+      }
+      return new Response(JSON.stringify([{ people: out }]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (action === 'searchPerson') {
+      return new Response(JSON.stringify([{ matches: [mockWikiTreeDb['Kowalski-1']] }]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (urlStr.includes('photo.php')) {
+      if (!urlStr.startsWith(TEST_CORS_PROXY)) {
+        throw new TypeError('CORS blocked direct photo fetch');
+      }
+      return new Response(new Uint8Array([0xff, 0xd8, 0xff]), {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    }
+    return new Response('not found', { status: 404 });
+  }) as unknown as typeof fetch;
+}
+
+runDataSourceConformanceSuite(
+  'WikiTreeDataSource',
+  async () =>
+    new WikiTreeDataSource({
+      rootWikiTreeId: 'Kowalski-1',
+      onWikiTreeDomain: true,
+      corsProxyUrl: TEST_CORS_PROXY,
+      fetchImpl: createMockWikiTreeFetch(),
+    }),
+  {
+    rootId: 'Kowalski-1',
+    parentIds: ['Kowalski-2', 'Nowak-3'],
+    grandparentIds: ['Kowalski-4', 'Wisniewska-5'],
+    childIds: ['Kowalski-8'],
+    spouseIds: ['Zielinska-1'],
+    expectCompleteGetAll: false,
+  },
+);
+
+describe('GEDZIP (.gdz) extraction, IndexedDB persistence, URL normalization & WikiTree extras', () => {
+  it('extracts .ged and companion media from a .gdz zip archive and resolves getMedia', async () => {
+    const fakePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+    const zipped = zipSync({
+      'tree.ged': strToU8(SAMPLE_GEDCOM),
+      'media/lukasz.png': fakePng,
+    });
+    const ds = GedcomDataSource.fromBuffer('gdz-1', 'family.gdz', zipped);
+    expect(ds.individualCount).toBe(8);
+    const media = await ds.getMedia('O1');
+    expect(media?.mimeType).toBe('image/png');
+    expect(new Uint8Array(media!.data)).toEqual(fakePng);
+    expect(ds.getPersonWebLinks('I1')).toEqual(['https://example.org/lukasz']);
+  });
+
+  it('persists, reloads, lists, measures usage, and deletes trees in IndexedDB', async () => {
+    const store = new LocalTreeStore(`test-db-${Date.now()}`);
+    const fakePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const zipped = zipSync({
+      'tree.ged': strToU8(SAMPLE_GEDCOM),
+      'media/lukasz.png': fakePng,
+    });
+    const saved = await store.saveFile('family.gdz', zipped);
+    expect(saved.metadata.individualCount).toBe(8);
+    expect(saved.metadata.mediaCount).toBe(1);
+
+    const list = await store.listStoredTrees();
+    expect(list).toHaveLength(1);
+    expect((await store.getStorageUsage()).treeCount).toBe(1);
+
+    const reloaded = await store.loadTree(saved.metadata.id);
+    expect(reloaded?.dataSource.individualCount).toBe(8);
+    const reloadedMedia = await reloaded?.dataSource.getMedia('O1');
+    expect(new Uint8Array(reloadedMedia!.data)).toEqual(fakePng);
+
+    await store.deleteTree(saved.metadata.id);
+    expect(await store.listStoredTrees()).toHaveLength(0);
+  });
+
+  it('normalizes Google Drive URLs and falls back to configured CORS proxy with provenance flag', async () => {
+    expect(normalizeGedcomUrl('https://drive.google.com/file/d/ABC123xyz/view?usp=sharing')).toBe(
+      'https://drive.google.com/uc?id=ABC123xyz&export=download',
+    );
+    expect(normalizeGedcomUrl('https://drive.google.com/open?id=DEF456')).toBe(
+      'https://drive.google.com/uc?id=DEF456&export=download',
+    );
+
+    const fetchMock = vi.fn(async (url: string) => {
+      if (!url.startsWith(TEST_CORS_PROXY)) {
+        throw new TypeError('CORS failed');
+      }
+      return new Response(SAMPLE_GEDCOM, { status: 200 });
+    });
+
+    const loaded = await loadGedcomFromUrl({
+      url: 'https://remote.example/tree.ged',
+      corsProxyUrl: TEST_CORS_PROXY,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    expect(loaded.usedCorsProxy).toBe(true);
+    expect(loaded.proxyOrigin).toBe('https://proxy.example');
+    expect(loaded.dataSource.getSourceInfo().usedCorsProxy).toBe(true);
+    expect(loaded.dataSource.individualCount).toBe(8);
+  });
+
+  it('fetches remote OBJE.FILE HTTPS media URLs (respecting CORS proxy opt-in) and rejects unindexed URLs', async () => {
+    const remoteGed = `0 HEAD
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Jan /Kowalski/
+1 OBJE @O1@
+0 @O1@ OBJE
+1 FILE https://cdn.example/photos/jan.jpg
+2 FORM jpg
+0 TRLR`;
+    const fakeJpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+    const requestedUrls: string[] = [];
+
+    const fetchMock = vi.fn(async (url: string) => {
+      requestedUrls.push(url);
+      if (url === `${TEST_CORS_PROXY}https://cdn.example/tree.ged`) {
+        return new Response(remoteGed, { status: 200 });
+      }
+      if (url === `${TEST_CORS_PROXY}https://cdn.example/photos/jan.jpg`) {
+        return new Response(fakeJpg, { status: 200, headers: { 'content-type': 'image/jpeg' } });
+      }
+      throw new TypeError('CORS blocked');
+    });
+
+    const loaded = await loadGedcomFromUrl({
+      url: 'https://cdn.example/tree.ged',
+      useCorsProxy: true,
+      allowCorsProxyFallback: false,
+      corsProxyUrl: TEST_CORS_PROXY,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    const asset = await loaded.dataSource.getMedia('O1');
+    expect(asset).not.toBeNull();
+    expect(asset!.mimeType).toBe('image/jpeg');
+    expect(asset!.usedCorsProxy).toBe(true);
+    expect(new Uint8Array(asset!.data)).toEqual(fakeJpg);
+
+    // Arbitrary unindexed URL must NEVER be fetched
+    const unindexed = await loaded.dataSource.getMedia('https://evil.example/leak.png');
+    expect(unindexed).toBeNull();
+    expect(requestedUrls.some((u) => u.includes('evil.example'))).toBe(false);
+  });
+
+  it('validates WikiTree IDs, supports remote search, and falls back to CORS proxy for photos', async () => {
+    expect(isValidWikiTreeId('Windsor-1')).toBe(true);
+    expect(isValidWikiTreeId('Skłodowska-2')).toBe(true);
+    expect(isValidWikiTreeId('Żółkiewski-15')).toBe(true);
+    expect(isValidWikiTreeId('Dvořák-4')).toBe(true);
+    expect(isValidWikiTreeId("O'Brien-42")).toBe(true);
+    expect(isValidWikiTreeId('St. John-1')).toBe(true);
+    expect(isValidWikiTreeId('not-a-valid-id')).toBe(false);
+    expect(isValidWikiTreeId('-123')).toBe(false);
+    expect(() => new WikiTreeDataSource({ rootWikiTreeId: 'bad' })).toThrow();
+
+    const wt = new WikiTreeDataSource({
+      rootWikiTreeId: 'Kowalski-1',
+      onWikiTreeDomain: true,
+      corsProxyUrl: TEST_CORS_PROXY,
+      fetchImpl: createMockWikiTreeFetch(),
+    });
+    await wt.validateRoot();
+    const hits = await wt.searchRemote('Kowalski');
+    expect(hits[0]?.id).toBe('Kowalski-1');
+
+    const photo = await wt.getMedia('wikitree-photo:Kowalski-1');
+    expect(photo?.usedCorsProxy).toBe(true);
+    expect(photo?.mimeType).toBe('image/jpeg');
+    expect(wt.getSourceInfo().usedCorsProxy).toBe(true);
+    expect(wt.getPersonUrl('Kowalski-1')).toBe('https://www.wikitree.com/wiki/Kowalski-1');
+    wt.dispose();
+  });
+
+  it('respects allowCorsProxyFallback: false and explicit useCorsProxy: true on WikiTreeDataSource', async () => {
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (url: string) => {
+      calls.push(url);
+      if (!url.startsWith(TEST_CORS_PROXY)) {
+        throw new TypeError('CORS blocked');
+      }
+      return new Response(JSON.stringify([{ people: { '1': mockWikiTreeDb['Kowalski-1'] } }]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const directOnly = new WikiTreeDataSource({
+      rootWikiTreeId: 'Kowalski-1',
+      onWikiTreeDomain: false,
+      allowCorsProxyFallback: false,
+      corsProxyUrl: TEST_CORS_PROXY,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    await expect(directOnly.validateRoot()).rejects.toThrow('CORS blocked');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).not.toContain('proxy.example');
+    directOnly.dispose();
+
+    const optedIn = new WikiTreeDataSource({
+      rootWikiTreeId: 'Kowalski-1',
+      onWikiTreeDomain: false,
+      useCorsProxy: true,
+      allowCorsProxyFallback: false,
+      corsProxyUrl: TEST_CORS_PROXY,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    const root = await optedIn.validateRoot();
+    expect(root.Name).toBe('Kowalski-1');
+    expect(optedIn.getSourceInfo().usedCorsProxy).toBe(true);
+    optedIn.dispose();
+  });
+
+  it('rejects non-image HTTP 202 / text/html WAF challenge responses in WikiTreeDataSource.getMedia', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('action=getPeople')) {
+        return new Response(JSON.stringify([{ people: { '1': mockWikiTreeDb['Kowalski-1'] } }]), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      // Simulate www.wikitree.com returning AWS WAF challenge (HTTP 202 text/html) via CORS proxy
+      return new Response('<html>challenge</html>', {
+        status: 202,
+        headers: { 'content-type': 'text/html; charset=UTF-8', 'x-amzn-waf-action': 'challenge' },
+      });
+    });
+
+    const wt = new WikiTreeDataSource({
+      rootWikiTreeId: 'Kowalski-1',
+      useCorsProxy: true,
+      allowCorsProxyFallback: false,
+      corsProxyUrl: TEST_CORS_PROXY,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    await wt.validateRoot();
+    const photo = await wt.getMedia('wikitree-photo:Kowalski-1');
+    expect(photo).toBeNull();
+    wt.dispose();
+  });
+});

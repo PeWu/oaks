@@ -1,0 +1,79 @@
+{
+  "name": "@oaksjs/devtools",
+  "version": "0.1.0",
+  "description": "OAKS v1 plugin developer toolkit: single-file bundler (oaks pack), manifest validator, local Dev Shell with live MessagePort inspector, and mock/lazy data sources",
+  "type": "module",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/PeWu/oaks#readme",
+  "bugs": {
+    "url": "https://github.com/PeWu/oaks/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PeWu/oaks.git",
+    "directory": "packages/devtools"
+  },
+  "keywords": [
+    "oaks",
+    "genealogy",
+    "family-tree",
+    "cli",
+    "devtools",
+    "bundler",
+    "plugin"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "bin": {
+    "oaks": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./pack": {
+      "types": "./dist/pack.d.ts",
+      "default": "./dist/pack.js"
+    },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    },
+    "./mock-datasources": {
+      "types": "./dist/mock-datasources.d.ts",
+      "default": "./dist/mock-datasources.js"
+    }
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.test.*",
+    "!dist/ui/app.d.ts*",
+    "!dist/ui/app.js.map"
+  ],
+  "scripts": {
+    "build:ts": "tsc -p tsconfig.json",
+    "build:ui": "node scripts/build-ui.mjs",
+    "build": "pnpm build:ts && pnpm build:ui",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@oaksjs/datasource": "^0.1.0",
+    "@oaksjs/plugin": "^0.1.0",
+    "@oaksjs/shell": "^0.1.0",
+    "esbuild": "^0.25.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

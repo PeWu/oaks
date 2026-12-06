@@ -1,0 +1,12 @@
+packages:
+  - 'packages/*'
+  - 'fixtures/*'
+  - 'examples/*'
+
+linkWorkspacePackages: true
+preferWorkspacePackages: true
+autoInstallPeers: true
+onlyBuiltDependencies:
+  - esbuild
+allowBuilds:
+  esbuild: true

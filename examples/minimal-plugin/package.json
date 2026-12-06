@@ -1,0 +1,17 @@
+{
+  "name": "minimal-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "scripts": {
+    "build": "tsc --noEmit && node ../../scripts/oaks-pack.mjs --entry src/index.ts --out dist/plugin.js --manifest manifest.json --update-manifest",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@oaksjs/plugin": "^0.1.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3"
+  }
+}

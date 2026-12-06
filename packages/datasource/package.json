@@ -1,0 +1,59 @@
+{
+  "name": "@oaksjs/datasource",
+  "version": "0.1.0",
+  "description": "OAKS v1 built-in DataSources: GEDCOM/GEDZIP (.gdz) parser, IndexedDB persistence, GEDCOM URL loader, and Public WikiTree client",
+  "type": "module",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/PeWu/oaks#readme",
+  "bugs": {
+    "url": "https://github.com/PeWu/oaks/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PeWu/oaks.git",
+    "directory": "packages/datasource"
+  },
+  "keywords": [
+    "oaks",
+    "genealogy",
+    "family-tree",
+    "gedcom",
+    "gedzip",
+    "wikitree",
+    "indexeddb",
+    "datasource"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.test.*"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@oaksjs/plugin": "^0.1.0",
+    "@oaksjs/shell": "^0.1.0",
+    "fflate": "^0.8.2",
+    "parse-gedcom": "^1.0.5"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "^6.0.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

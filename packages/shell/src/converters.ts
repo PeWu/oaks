@@ -1,0 +1,1738 @@
+import type {
+  DataFormat,
+  ExternalLink,
+  FormatPayload,
+  GedcomData,
+  GedcomRecord,
+  HubAttribute,
+  HubCitation,
+  HubData,
+  HubEvent,
+  HubFamily,
+  HubMedia,
+  HubName,
+  HubNote,
+  HubPerson,
+  HubPlace,
+  HubSource,
+  Sex,
+  SimpleData,
+  SimpleDate,
+  SimpleDateParts,
+  SimpleEvent,
+  SimpleFamily,
+  SimpleIndividual,
+  SimpleName,
+  SubgraphResponse,
+  WikiTreeData,
+  WikiTreePerson,
+} from '@oaksjs/plugin/types';
+import { parseGedcomDateToSimple } from './date-parser.js';
+
+// ---------------------------------------------------------------------------
+// Format Negotiation
+// ---------------------------------------------------------------------------
+
+const CONVERTIBLE_FORMATS = new Set<DataFormat>(['simple', 'hub', 'gedcom', 'wikitree']);
+
+/**
+ * Negotiates a single `activeFormat` for `(sourceNativeFormat, pluginSupportedFormats)`.
+ * Prefers lossless direct passthrough when the plugin natively accepts `sourceNativeFormat`,
+ * otherwise iterates the plugin's declared priority order for Hub-and-Spoke conversion.
+ */
+export function negotiateFormat(
+  sourceNativeFormat: DataFormat,
+  pluginSupportedFormats: readonly DataFormat[],
+): DataFormat | null {
+  if (pluginSupportedFormats.includes(sourceNativeFormat)) {
+    return sourceNativeFormat;
+  }
+  if (!CONVERTIBLE_FORMATS.has(sourceNativeFormat)) {
+    return null;
+  }
+  for (const candidate of pluginSupportedFormats) {
+    if (CONVERTIBLE_FORMATS.has(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// GEDCOM AST -> Hub Converter
+// ---------------------------------------------------------------------------
+
+function pointerToId(raw: string | undefined): string {
+  const s = (raw ?? '').trim();
+  if (s.startsWith('@') && s.endsWith('@') && s.length > 2) {
+    return s.slice(1, -1);
+  }
+  return s;
+}
+
+function findTag(tree: readonly GedcomRecord[] | undefined, tag: string): GedcomRecord | undefined {
+  return tree?.find((e) => e.tag === tag);
+}
+
+function findTags(tree: readonly GedcomRecord[] | undefined, tag: string): GedcomRecord[] {
+  return tree ? tree.filter((e) => e.tag === tag) : [];
+}
+
+function fullRecordText(entry: GedcomRecord | undefined): string {
+  if (!entry) return '';
+  let text = entry.data ?? '';
+  for (const child of entry.tree ?? []) {
+    if (child.tag === 'CONC') {
+      text += child.data ?? '';
+    } else if (child.tag === 'CONT') {
+      text += `\n${child.data ?? ''}`;
+    }
+  }
+  return text;
+}
+
+function valueOf(entry: GedcomRecord | undefined): string {
+  return fullRecordText(entry).trim();
+}
+
+function parseSex(raw: string | undefined): Sex {
+  const s = (raw ?? '').trim().toUpperCase();
+  if (s === 'M') return 'M';
+  if (s === 'F') return 'F';
+  if (s === 'X') return 'X';
+  return 'U';
+}
+
+function parseGedcomCoord(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim().toUpperCase();
+  const match = /^([NSEW])?([+-]?\d+(?:\.\d+)?)$/.exec(trimmed);
+  if (!match) return undefined;
+  const dir = match[1];
+  let num = Number(match[2]);
+  if (!Number.isFinite(num)) return undefined;
+  if (dir === 'S' || dir === 'W') num = -Math.abs(num);
+  return num;
+}
+
+function parseGedcomName(entry: GedcomRecord): HubName {
+  const raw = fullRecordText(entry).trim();
+  const parts = raw.split('/');
+  const slashGiven = parts[0]?.trim() || undefined;
+  const slashSurname = parts.length > 1 ? parts[1]?.trim() || undefined : undefined;
+  const slashSuffix = parts.length > 2 ? parts[2]?.trim() || undefined : undefined;
+
+  const prefix = valueOf(findTag(entry.tree, 'NPFX')) || undefined;
+  const given = valueOf(findTag(entry.tree, 'GIVN')) || slashGiven;
+  const nickname = valueOf(findTag(entry.tree, 'NICK')) || undefined;
+  const spfx = valueOf(findTag(entry.tree, 'SPFX')) || undefined;
+  const surnTag = valueOf(findTag(entry.tree, 'SURN')) || slashSurname;
+  const surname = spfx && surnTag ? `${spfx} ${surnTag}` : surnTag;
+  const suffix = valueOf(findTag(entry.tree, 'NSFX')) || slashSuffix;
+  const type = valueOf(findTag(entry.tree, 'TYPE')) || undefined;
+
+  const fullParts = [prefix, given, surname, suffix].filter(Boolean);
+  const full = fullParts.join(' ').trim() || raw.replace(/\//g, '').trim() || 'Unknown';
+
+  return {
+    ...(type ? { type } : {}),
+    ...(prefix ? { prefix } : {}),
+    ...(given ? { given } : {}),
+    ...(nickname ? { nickname } : {}),
+    ...(surname ? { surname } : {}),
+    ...(suffix ? { suffix } : {}),
+    full,
+  };
+}
+
+const INDI_EVENT_TAGS = new Set([
+  'BIRT',
+  'CHR',
+  'BAPM',
+  'DEAT',
+  'BURI',
+  'CREM',
+  'ADOP',
+  'BARM',
+  'BASM',
+  'BLES',
+  'CONF',
+  'FCOM',
+  'ORDN',
+  'NATU',
+  'EMIG',
+  'IMMI',
+  'CENS',
+  'PROB',
+  'WILL',
+  'GRAD',
+  'RETI',
+  'RESI',
+  'EVEN',
+  'OCCU',
+  'EDUC',
+]);
+
+const FAM_EVENT_TAGS = new Set([
+  'MARR',
+  'MARB',
+  'MARC',
+  'MARL',
+  'MARS',
+  'ENGA',
+  'DIV',
+  'DIVF',
+  'ANUL',
+  'CENS',
+  'EVEN',
+]);
+
+/** Converts a parsed `GedcomData` subgraph into the normalized `HubData` relational model. */
+export function gedcomToHub(data: GedcomData): HubData {
+  const records = data.records;
+  const mediaIndex = data.mediaIndex ?? {};
+
+  const topNotes = new Map<string, HubNote>();
+  const topSources = new Map<string, HubSource>();
+  const topMedia = new Map<string, HubMedia>();
+  const rawObjeById = new Map<string, GedcomRecord>();
+
+  const placesMap = new Map<string, HubPlace>();
+  const eventsList: HubEvent[] = [];
+  const citationsList: HubCitation[] = [];
+  const inlineNotesList: HubNote[] = [];
+  let seq = 0;
+  const nextId = (prefix: string) => `${prefix}_${++seq}`;
+
+  const lookupMediaIndex = (key: string): string | undefined =>
+    key && Object.prototype.hasOwnProperty.call(mediaIndex, key) ? mediaIndex[key] : undefined;
+
+  for (const rec of records) {
+    const id = pointerToId(rec.pointer);
+    if (!id || id === 'VOID') continue;
+    if (rec.tag === 'NOTE') {
+      topNotes.set(id, { id, text: fullRecordText(rec).trim() });
+    } else if (rec.tag === 'SOUR') {
+      const title =
+        valueOf(findTag(rec.tree, 'TITL')) ||
+        valueOf(findTag(rec.tree, 'ABBR')) ||
+        rec.data?.trim() ||
+        id;
+      const author = valueOf(findTag(rec.tree, 'AUTH')) || undefined;
+      const publication = valueOf(findTag(rec.tree, 'PUBL')) || undefined;
+      const repoTag = findTag(rec.tree, 'REPO');
+      const repository = repoTag ? valueOf(repoTag) || undefined : undefined;
+      topSources.set(id, {
+        id,
+        title,
+        ...(author ? { author } : {}),
+        ...(publication ? { publication } : {}),
+        ...(repository ? { repository } : {}),
+      });
+    } else if (rec.tag === 'OBJE') {
+      rawObjeById.set(id, rec);
+      const fileEntry = findTag(rec.tree, 'FILE');
+      const filePath = valueOf(fileEntry);
+      const normalized = filePath.replace(/\\/g, '/').toLowerCase();
+      const canonicalMediaId = lookupMediaIndex(normalized) ?? lookupMediaIndex(id) ?? id;
+      const title =
+        valueOf(findTag(rec.tree, 'TITL')) ||
+        valueOf(findTag(fileEntry?.tree, 'TITL')) ||
+        undefined;
+      const form =
+        valueOf(findTag(fileEntry?.tree, 'FORM')) ||
+        valueOf(findTag(rec.tree, 'FORM')) ||
+        undefined;
+      topMedia.set(canonicalMediaId, {
+        id: canonicalMediaId,
+        ...(title ? { title } : {}),
+        ...(filePath ? { filename: filePath } : {}),
+        ...(form ? { mimeType: guessMimeFromForm(form, filePath) } : {}),
+      });
+    }
+  }
+
+  const resolvePlace = (placeEntry: GedcomRecord | undefined): HubPlace | undefined => {
+    const name = valueOf(placeEntry);
+    if (!name) return undefined;
+    const mapEntry = findTag(placeEntry?.tree, 'MAP');
+    const lat = parseGedcomCoord(valueOf(findTag(mapEntry?.tree, 'LATI')));
+    const lng = parseGedcomCoord(valueOf(findTag(mapEntry?.tree, 'LONG')));
+    const key = lat !== undefined && lng !== undefined ? `${name}@@${lat},${lng}` : name;
+    const existing = placesMap.get(key);
+    if (existing) return existing;
+    const place: HubPlace = {
+      id: nextId('PL'),
+      name,
+      ...(lat !== undefined && lng !== undefined ? { coordinates: { lat, lng } } : {}),
+    };
+    placesMap.set(key, place);
+    return place;
+  };
+
+  const extractNotes = (tree: readonly GedcomRecord[] | undefined): (string | HubNote)[] => {
+    const out: (string | HubNote)[] = [];
+    for (const noteTag of findTags(tree, 'NOTE')) {
+      const refMatch = /^@([^@#][^@]*)@$/.exec((noteTag.data ?? '').trim());
+      if (refMatch) {
+        const refId = refMatch[1]!;
+        if (topNotes.has(refId)) {
+          out.push(refId);
+        }
+      } else {
+        const text = fullRecordText(noteTag).trim();
+        if (text) {
+          const inlineNote: HubNote = { id: nextId('N'), text };
+          inlineNotesList.push(inlineNote);
+          out.push(inlineNote);
+        }
+      }
+    }
+    return out;
+  };
+
+  const extractCitations = (tree: readonly GedcomRecord[] | undefined): HubCitation[] => {
+    const out: HubCitation[] = [];
+    for (const sourTag of findTags(tree, 'SOUR')) {
+      const refMatch = /^@([^@#][^@]*)@$/.exec((sourTag.data ?? '').trim());
+      const sourceId = refMatch ? refMatch[1]! : undefined;
+      const page = valueOf(findTag(sourTag.tree, 'PAGE')) || undefined;
+      const dataTag = findTag(sourTag.tree, 'DATA');
+      const dateStr =
+        valueOf(findTag(dataTag?.tree, 'DATE')) || valueOf(findTag(sourTag.tree, 'DATE'));
+      const date = parseGedcomDateToSimple(dateStr);
+      const text =
+        valueOf(findTag(dataTag?.tree, 'TEXT')) ||
+        valueOf(findTag(sourTag.tree, 'TEXT')) ||
+        (!sourceId ? fullRecordText(sourTag).trim() || undefined : undefined);
+      const quayStr = valueOf(findTag(sourTag.tree, 'QUAY'));
+      const confidence = /^[0-3]$/.test(quayStr) ? (Number(quayStr) as 0 | 1 | 2 | 3) : undefined;
+      const notes = extractNotes(sourTag.tree);
+      const cit: HubCitation = {
+        id: nextId('C'),
+        ...(sourceId ? { sourceId } : {}),
+        ...(page ? { page } : {}),
+        ...(date ? { date } : {}),
+        ...(confidence !== undefined ? { confidence } : {}),
+        ...(text ? { text } : {}),
+        ...(notes.length > 0 ? { notes } : {}),
+      };
+      citationsList.push(cit);
+      out.push(cit);
+    }
+    return out;
+  };
+
+  const extractMediaIds = (tree: readonly GedcomRecord[] | undefined): string[] => {
+    const ids: string[] = [];
+    for (const objeTag of findTags(tree, 'OBJE')) {
+      const refMatch = /^@([^@#][^@]*)@$/.exec((objeTag.data ?? '').trim());
+      if (refMatch) {
+        const refId = refMatch[1]!;
+        const rawObje = rawObjeById.get(refId);
+        const filePath = valueOf(findTag(rawObje?.tree, 'FILE'));
+        const normalized = filePath.replace(/\\/g, '/').toLowerCase();
+        const canonical = lookupMediaIndex(normalized) ?? lookupMediaIndex(refId) ?? refId;
+        if (!ids.includes(canonical)) ids.push(canonical);
+      } else {
+        const fileEntry = findTag(objeTag.tree, 'FILE');
+        const filePath = valueOf(fileEntry);
+        if (!filePath) continue;
+        const normalized = filePath.replace(/\\/g, '/').toLowerCase();
+        const canonical = lookupMediaIndex(normalized) ?? filePath;
+        if (!topMedia.has(canonical)) {
+          const title =
+            valueOf(findTag(objeTag.tree, 'TITL')) ||
+            valueOf(findTag(fileEntry?.tree, 'TITL')) ||
+            undefined;
+          const form =
+            valueOf(findTag(fileEntry?.tree, 'FORM')) ||
+            valueOf(findTag(objeTag.tree, 'FORM')) ||
+            undefined;
+          topMedia.set(canonical, {
+            id: canonical,
+            ...(title ? { title } : {}),
+            filename: filePath,
+            ...(form ? { mimeType: guessMimeFromForm(form, filePath) } : {}),
+          });
+        }
+        if (!ids.includes(canonical)) ids.push(canonical);
+      }
+    }
+    return ids;
+  };
+
+  const extractEvent = (entry: GedcomRecord): HubEvent | null => {
+    const date = parseGedcomDateToSimple(valueOf(findTag(entry.tree, 'DATE')));
+    const place = resolvePlace(findTag(entry.tree, 'PLAC'));
+    const label = valueOf(findTag(entry.tree, 'TYPE')) || undefined;
+    const rawVal = valueOf(entry);
+    const description = rawVal && rawVal.toLowerCase() !== 'y' ? rawVal : undefined;
+    const notes = extractNotes(entry.tree);
+    const citations = extractCitations(entry.tree);
+    const mediaIds = extractMediaIds(entry.tree);
+    const hasConfirmedY = rawVal.toLowerCase() === 'y';
+
+    if (
+      !date &&
+      !place &&
+      !description &&
+      !hasConfirmedY &&
+      notes.length === 0 &&
+      citations.length === 0 &&
+      mediaIds.length === 0
+    ) {
+      return null;
+    }
+
+    const ev: HubEvent = {
+      id: nextId('E'),
+      type: entry.tag,
+      ...(label ? { label } : {}),
+      ...(date ? { date } : {}),
+      ...(place ? { placeId: place.id, place } : {}),
+      ...(description ? { description } : {}),
+      ...(notes.length > 0 ? { notes } : {}),
+      ...(citations.length > 0 ? { citations } : {}),
+      ...(mediaIds.length > 0 ? { mediaIds } : {}),
+    };
+    eventsList.push(ev);
+    return ev;
+  };
+
+  const people: HubPerson[] = [];
+  const families: HubFamily[] = [];
+
+  for (const rec of records) {
+    const id = pointerToId(rec.pointer);
+    if (!id || id === 'VOID') continue;
+
+    if (rec.tag === 'INDI') {
+      const nameTags = findTags(rec.tree, 'NAME');
+      const parsedNames = nameTags.map(parseGedcomName);
+      const primaryName: HubName = parsedNames[0] ?? { full: id };
+      const alternateNames = parsedNames.slice(1);
+      const sex = parseSex(valueOf(findTag(rec.tree, 'SEX')));
+
+      // Preserve ALL FAMC/FAMS IDs (including unfetched frontier IDs!)
+      const parentFamilyIds = Array.from(
+        new Set(
+          findTags(rec.tree, 'FAMC')
+            .map((t) => pointerToId(t.data))
+            .filter((fid) => fid && fid !== 'VOID'),
+        ),
+      );
+      const spouseFamilyIds = Array.from(
+        new Set(
+          findTags(rec.tree, 'FAMS')
+            .map((t) => pointerToId(t.data))
+            .filter((fid) => fid && fid !== 'VOID'),
+        ),
+      );
+
+      const events: HubEvent[] = [];
+      for (const child of rec.tree) {
+        if (INDI_EVENT_TAGS.has(child.tag)) {
+          const ev = extractEvent(child);
+          if (ev) events.push(ev);
+        }
+      }
+
+      const attributes: HubAttribute[] = [];
+      for (const tag of ['TITL', 'OCCU', 'FACT', 'EDUC', 'RELI', 'NATI', 'DSCR', 'IDNO']) {
+        for (const attrTag of findTags(rec.tree, tag)) {
+          const val = valueOf(attrTag);
+          if (!val) continue;
+          const subtype = valueOf(findTag(attrTag.tree, 'TYPE'));
+          const notes = extractNotes(attrTag.tree);
+          attributes.push({
+            type: subtype ? `${tag}:${subtype}` : tag,
+            value: val,
+            ...(notes.length > 0 ? { notes } : {}),
+          });
+        }
+      }
+
+      const externalLinks: ExternalLink[] = [];
+      for (const wwwTag of findTags(rec.tree, 'WWW')) {
+        const url = valueOf(wwwTag);
+        if (url && /^https?:\/\//i.test(url)) {
+          externalLinks.push({ url });
+        }
+      }
+
+      const mediaIds = extractMediaIds(rec.tree);
+      const notes = extractNotes(rec.tree);
+      const citations = extractCitations(rec.tree);
+
+      people.push({
+        id,
+        primaryName,
+        ...(alternateNames.length > 0 ? { alternateNames } : {}),
+        sex,
+        events,
+        parentFamilyIds,
+        spouseFamilyIds,
+        mediaIds,
+        ...(mediaIds[0] ? { primaryMediaId: mediaIds[0] } : {}),
+        ...(notes.length > 0 ? { notes } : {}),
+        ...(citations.length > 0 ? { citations } : {}),
+        ...(attributes.length > 0 ? { attributes } : {}),
+        ...(externalLinks.length > 0 ? { externalLinks } : {}),
+      });
+    } else if (rec.tag === 'FAM') {
+      const husbs = Array.from(
+        new Set(
+          findTags(rec.tree, 'HUSB')
+            .map((t) => pointerToId(t.data))
+            .filter((pid) => pid && pid !== 'VOID'),
+        ),
+      );
+      const wifes = Array.from(
+        new Set(
+          findTags(rec.tree, 'WIFE')
+            .map((t) => pointerToId(t.data))
+            .filter((pid) => pid && pid !== 'VOID'),
+        ),
+      );
+      let partner1Id: string | undefined;
+      let partner2Id: string | undefined;
+      if (husbs.length >= 2 && wifes.length === 0) {
+        partner1Id = husbs[0];
+        partner2Id = husbs[1];
+      } else if (wifes.length >= 2 && husbs.length === 0) {
+        partner1Id = wifes[0];
+        partner2Id = wifes[1];
+      } else {
+        partner1Id = husbs[0];
+        partner2Id = wifes.find((id2) => id2 !== partner1Id);
+      }
+
+      const childIds = Array.from(
+        new Set(
+          findTags(rec.tree, 'CHIL')
+            .map((t) => pointerToId(t.data))
+            .filter((pid) => pid && pid !== 'VOID'),
+        ),
+      );
+
+      const events: HubEvent[] = [];
+      for (const child of rec.tree) {
+        if (FAM_EVENT_TAGS.has(child.tag)) {
+          const ev = extractEvent(child);
+          if (ev) events.push(ev);
+        }
+      }
+
+      const notes = extractNotes(rec.tree);
+      const citations = extractCitations(rec.tree);
+      const mediaIds = extractMediaIds(rec.tree);
+
+      families.push({
+        id,
+        ...(partner1Id ? { partner1Id } : {}),
+        ...(partner2Id ? { partner2Id } : {}),
+        childIds,
+        events,
+        ...(notes.length > 0 ? { notes } : {}),
+        ...(citations.length > 0 ? { citations } : {}),
+        ...(mediaIds.length > 0 ? { mediaIds } : {}),
+      });
+    }
+  }
+
+  return {
+    people,
+    families,
+    events: eventsList,
+    places: Array.from(placesMap.values()),
+    sources: Array.from(topSources.values()),
+    citations: citationsList,
+    notes: [...topNotes.values(), ...inlineNotesList],
+    media: Array.from(topMedia.values()),
+  };
+}
+
+function guessMimeFromForm(form: string, filePath: string): string {
+  const lower = (form || filePath).toLowerCase();
+  if (lower.includes('jpg') || lower.includes('jpeg')) return 'image/jpeg';
+  if (lower.includes('png')) return 'image/png';
+  if (lower.includes('webp')) return 'image/webp';
+  if (lower.includes('gif')) return 'image/gif';
+  if (lower.includes('svg')) return 'image/svg+xml';
+  if (lower.includes('pdf')) return 'application/pdf';
+  return 'application/octet-stream';
+}
+
+// ---------------------------------------------------------------------------
+// WikiTree -> Hub Converter
+// ---------------------------------------------------------------------------
+
+function normalizeWikiTreeCollection(
+  col: Record<string, WikiTreePerson> | WikiTreePerson[] | undefined,
+): WikiTreePerson[] {
+  if (!col) return [];
+  return Array.isArray(col) ? col : Object.values(col);
+}
+
+function deterministicFamilyId(p1: string | undefined, p2: string | undefined): string {
+  const pair = [p1 ?? '', p2 ?? ''].filter(Boolean).sort();
+  return `WTFAM:${pair.join('+')}`;
+}
+
+/** Converts a `WikiTreeData` profile subgraph into the normalized `HubData` relational model. */
+export function wikitreeToHub(data: WikiTreeData): HubData {
+  const peopleById = new Map<number, WikiTreePerson>();
+  const idToKey = new Map<number, string>();
+
+  // Index primary people and any nested relatives that have IDs/Names
+  for (const p of data.people) {
+    if (!p || !p.Name) continue;
+    peopleById.set(p.Id, p);
+    idToKey.set(p.Id, p.Name);
+    for (const rel of [
+      ...normalizeWikiTreeCollection(p.Parents),
+      ...normalizeWikiTreeCollection(p.Spouses),
+      ...normalizeWikiTreeCollection(p.Children),
+      ...normalizeWikiTreeCollection(p.Siblings),
+    ]) {
+      if (rel && rel.Id && rel.Name && !idToKey.has(rel.Id)) {
+        idToKey.set(rel.Id, rel.Name);
+      }
+    }
+  }
+
+  const keyForNumericId = (numId: number | undefined): string | undefined => {
+    if (!numId || numId === 0) return undefined;
+    return idToKey.get(numId) ?? `WT#${numId}`;
+  };
+
+  // Synthesize first-class families cleanly from parents, spouses, and children
+  const familyMap = new Map<
+    string,
+    {
+      id: string;
+      partner1Id?: string;
+      partner2Id?: string;
+      childIds: Set<string>;
+      marriageDate?: string;
+      marriageLocation?: string;
+    }
+  >();
+
+  const ensureFamily = (p1: string | undefined, p2: string | undefined) => {
+    const id = deterministicFamilyId(p1, p2);
+    let fam = familyMap.get(id);
+    if (!fam) {
+      fam = { id, partner1Id: p1, partner2Id: p2, childIds: new Set<string>() };
+      familyMap.set(id, fam);
+    } else {
+      if (!fam.partner1Id && p1) fam.partner1Id = p1;
+      if (!fam.partner2Id && p2 && p2 !== fam.partner1Id) fam.partner2Id = p2;
+    }
+    return fam;
+  };
+
+  const personParentFams = new Map<string, Set<string>>();
+  const personSpouseFams = new Map<string, Set<string>>();
+  const addParentFam = (personKey: string, famId: string) => {
+    let s = personParentFams.get(personKey);
+    if (!s) {
+      s = new Set();
+      personParentFams.set(personKey, s);
+    }
+    s.add(famId);
+  };
+  const addSpouseFam = (personKey: string, famId: string) => {
+    let s = personSpouseFams.get(personKey);
+    if (!s) {
+      s = new Set();
+      personSpouseFams.set(personKey, s);
+    }
+    s.add(famId);
+  };
+
+  for (const p of data.people) {
+    if (!p?.Name) continue;
+    const personKey = p.Name;
+
+    // 1. Parent family
+    const fatherKey = keyForNumericId(p.Father);
+    const motherKey = keyForNumericId(p.Mother);
+    if (fatherKey || motherKey) {
+      const fam = ensureFamily(fatherKey, motherKey);
+      fam.childIds.add(personKey);
+      addParentFam(personKey, fam.id);
+      if (fatherKey) addSpouseFam(fatherKey, fam.id);
+      if (motherKey) addSpouseFam(motherKey, fam.id);
+    }
+
+    // 2. Spouse families
+    for (const sp of normalizeWikiTreeCollection(p.Spouses)) {
+      if (!sp?.Name) continue;
+      const isMale = p.Gender === 'Male';
+      const p1 = isMale ? personKey : sp.Name;
+      const p2 = isMale ? sp.Name : personKey;
+      const fam = ensureFamily(p1, p2);
+      addSpouseFam(personKey, fam.id);
+      addSpouseFam(sp.Name, fam.id);
+      const spAny = sp as Record<string, unknown>;
+      if (typeof spAny.marriage_date === 'string' && spAny.marriage_date !== '0000-00-00') {
+        fam.marriageDate = spAny.marriage_date;
+      }
+      if (typeof spAny.marriage_location === 'string' && spAny.marriage_location) {
+        fam.marriageLocation = spAny.marriage_location;
+      }
+    }
+
+    // 3. Children links
+    for (const ch of normalizeWikiTreeCollection(p.Children)) {
+      if (!ch?.Name) continue;
+      const cFather = keyForNumericId(ch.Father) ?? (p.Gender === 'Male' ? personKey : undefined);
+      const cMother = keyForNumericId(ch.Mother) ?? (p.Gender === 'Female' ? personKey : undefined);
+      const p1 = cFather ?? (cMother ? undefined : personKey);
+      const p2 = cMother;
+      if (p1 || p2) {
+        const fam = ensureFamily(p1, p2);
+        fam.childIds.add(ch.Name);
+        addParentFam(ch.Name, fam.id);
+        if (p1) addSpouseFam(p1, fam.id);
+        if (p2) addSpouseFam(p2, fam.id);
+      }
+    }
+  }
+
+  const mediaList: HubMedia[] = [];
+  const eventsList: HubEvent[] = [];
+  const placesMap = new Map<string, HubPlace>();
+  let seq = 0;
+
+  const getOrCreatePlace = (name: string | undefined): HubPlace | undefined => {
+    const trimmed = name?.trim();
+    if (!trimmed) return undefined;
+    let pl = placesMap.get(trimmed);
+    if (!pl) {
+      pl = { id: `WTPL_${++seq}`, name: trimmed };
+      placesMap.set(trimmed, pl);
+    }
+    return pl;
+  };
+
+  const people: HubPerson[] = data.people
+    .filter((p) => Boolean(p?.Name))
+    .map((p) => {
+      const givenParts = [p.FirstName ?? p.RealName, p.MiddleName].filter(Boolean);
+      const given = givenParts.join(' ').trim() || undefined;
+      const surname = p.LastNameCurrent || p.LastNameAtBirth || undefined;
+      const full =
+        p.LongName ||
+        p.LongNamePrivate ||
+        [p.Prefix, given, surname, p.Suffix].filter(Boolean).join(' ').trim() ||
+        p.Name;
+
+      const alternateNames: HubName[] = [];
+      if (p.LastNameAtBirth && p.LastNameCurrent && p.LastNameAtBirth !== p.LastNameCurrent) {
+        alternateNames.push({
+          type: 'maiden',
+          given,
+          surname: p.LastNameAtBirth,
+          full: [given, p.LastNameAtBirth].filter(Boolean).join(' '),
+        });
+      }
+
+      let sex: Sex = 'U';
+      if (p.Gender === 'Male') sex = 'M';
+      else if (p.Gender === 'Female') sex = 'F';
+
+      const events: HubEvent[] = [];
+      const birthDate = parseGedcomDateToSimple(p.BirthDate);
+      const birthPlace = getOrCreatePlace(p.BirthLocation);
+      if (birthDate || birthPlace) {
+        const ev: HubEvent = {
+          id: `WTE_${++seq}`,
+          type: 'BIRT',
+          ...(birthDate ? { date: birthDate } : {}),
+          ...(birthPlace ? { placeId: birthPlace.id, place: birthPlace } : {}),
+        };
+        events.push(ev);
+        eventsList.push(ev);
+      }
+
+      const deathDate = parseGedcomDateToSimple(p.DeathDate);
+      const deathPlace = getOrCreatePlace(p.DeathLocation);
+      if (deathDate || deathPlace) {
+        const ev: HubEvent = {
+          id: `WTE_${++seq}`,
+          type: 'DEAT',
+          ...(deathDate ? { date: deathDate } : {}),
+          ...(deathPlace ? { placeId: deathPlace.id, place: deathPlace } : {}),
+        };
+        events.push(ev);
+        eventsList.push(ev);
+      }
+
+      const mediaIds: string[] = [];
+      const mappedMedia = data.mediaIndex?.[p.Name];
+      if (mappedMedia) {
+        mediaIds.push(mappedMedia);
+        mediaList.push({ id: mappedMedia, title: full });
+      } else if (p.PhotoData?.url) {
+        const mediaId = `wikitree-photo:${p.Name}`;
+        mediaIds.push(mediaId);
+        mediaList.push({ id: mediaId, title: full, mimeType: p.PhotoData.type });
+      }
+
+      const externalLinks: ExternalLink[] = p.Name.startsWith('~')
+        ? []
+        : [
+            {
+              label: 'WikiTree',
+              url: `https://www.wikitree.com/wiki/${encodeURIComponent(p.Name)}`,
+            },
+          ];
+
+      return {
+        id: p.Name,
+        primaryName: {
+          ...(p.Prefix ? { prefix: p.Prefix } : {}),
+          ...(given ? { given } : {}),
+          ...(surname ? { surname } : {}),
+          ...(p.Suffix ? { suffix: p.Suffix } : {}),
+          ...(p.Nicknames ? { nickname: p.Nicknames } : {}),
+          full,
+        },
+        ...(alternateNames.length > 0 ? { alternateNames } : {}),
+        sex,
+        events,
+        parentFamilyIds: Array.from(personParentFams.get(p.Name) ?? []),
+        spouseFamilyIds: Array.from(personSpouseFams.get(p.Name) ?? []),
+        mediaIds,
+        ...(mediaIds[0] ? { primaryMediaId: mediaIds[0] } : {}),
+        ...(externalLinks.length > 0 ? { externalLinks } : {}),
+      };
+    });
+
+  const families: HubFamily[] = Array.from(familyMap.values()).map((fam) => {
+    const events: HubEvent[] = [];
+    const marrDate = parseGedcomDateToSimple(fam.marriageDate);
+    const marrPlace = getOrCreatePlace(fam.marriageLocation);
+    if (marrDate || marrPlace) {
+      const ev: HubEvent = {
+        id: `WTE_${++seq}`,
+        type: 'MARR',
+        ...(marrDate ? { date: marrDate } : {}),
+        ...(marrPlace ? { placeId: marrPlace.id, place: marrPlace } : {}),
+      };
+      events.push(ev);
+      eventsList.push(ev);
+    }
+    return {
+      id: fam.id,
+      ...(fam.partner1Id ? { partner1Id: fam.partner1Id } : {}),
+      ...(fam.partner2Id ? { partner2Id: fam.partner2Id } : {}),
+      childIds: Array.from(fam.childIds),
+      events,
+    };
+  });
+
+  return {
+    people,
+    families,
+    events: eventsList,
+    places: Array.from(placesMap.values()),
+    media: mediaList,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Hub -> Simple Converter
+// ---------------------------------------------------------------------------
+
+function toSimpleName(name: HubName): SimpleName {
+  return {
+    ...(name.prefix ? { prefix: name.prefix } : {}),
+    ...(name.given ? { given: name.given } : {}),
+    ...(name.surname ? { surname: name.surname } : {}),
+    ...(name.suffix ? { suffix: name.suffix } : {}),
+    full: name.full,
+  };
+}
+
+/** Flattens a normalized `HubData` subgraph into the `SimpleData` model. */
+export function hubToSimple(hub: HubData): SimpleData {
+  const eventById = new Map<string, HubEvent>();
+  for (const ev of hub.events ?? []) {
+    eventById.set(ev.id, ev);
+  }
+  const placeById = new Map<string, HubPlace>();
+  for (const pl of hub.places ?? []) {
+    placeById.set(pl.id, pl);
+  }
+  const noteById = new Map<string, HubNote>();
+  for (const n of hub.notes ?? []) {
+    noteById.set(n.id, n);
+  }
+
+  const resolveEvent = (ref: string | HubEvent): HubEvent | undefined =>
+    typeof ref === 'string' ? eventById.get(ref) : ref;
+
+  const toSimpleEvent = (ev: HubEvent): SimpleEvent => {
+    const placeName = ev.place?.name ?? (ev.placeId ? placeById.get(ev.placeId)?.name : undefined);
+    return {
+      type: ev.label ?? ev.type,
+      ...(ev.date ? { date: ev.date } : {}),
+      ...(placeName ? { place: placeName } : {}),
+      ...(ev.description ? { description: ev.description } : {}),
+    };
+  };
+
+  const resolveNoteText = (ref: string | HubNote): string | undefined =>
+    typeof ref === 'string' ? noteById.get(ref)?.text : ref.text;
+
+  const individuals: SimpleIndividual[] = hub.people.map((person) => {
+    let birth: SimpleEvent | undefined;
+    let death: SimpleEvent | undefined;
+    const otherEvents: SimpleEvent[] = [];
+
+    for (const evRef of person.events) {
+      const ev = resolveEvent(evRef);
+      if (!ev) continue;
+      if (ev.type === 'BIRT' && !birth) {
+        birth = toSimpleEvent(ev);
+      } else if (ev.type === 'DEAT' && !death) {
+        death = toSimpleEvent(ev);
+      } else {
+        otherEvents.push(toSimpleEvent(ev));
+      }
+    }
+
+    const occupations = (person.attributes ?? [])
+      .filter((a) => a.type === 'OCCU' || a.type.startsWith('OCCU:'))
+      .map((a) => a.value);
+    const titles = (person.attributes ?? [])
+      .filter((a) => a.type === 'TITL' || a.type.startsWith('TITL:'))
+      .map((a) => a.value);
+    const notes = (person.notes ?? []).map(resolveNoteText).filter((t): t is string => Boolean(t));
+
+    return {
+      id: person.id,
+      name: toSimpleName(person.primaryName),
+      ...(person.alternateNames?.length
+        ? { alternateNames: person.alternateNames.map(toSimpleName) }
+        : {}),
+      sex: person.sex,
+      ...(birth ? { birth } : {}),
+      ...(death ? { death } : {}),
+      ...(otherEvents.length > 0 ? { otherEvents } : {}),
+      famc: [...person.parentFamilyIds],
+      fams: [...person.spouseFamilyIds],
+      mediaIds: [...person.mediaIds],
+      ...(person.primaryMediaId ? { primaryMediaId: person.primaryMediaId } : {}),
+      ...(occupations.length > 0 ? { occupations } : {}),
+      ...(titles.length > 0 ? { titles } : {}),
+      ...(notes.length > 0 ? { notes } : {}),
+      ...(person.externalLinks?.length ? { externalLinks: person.externalLinks } : {}),
+    };
+  });
+
+  const families: SimpleFamily[] = hub.families.map((fam) => {
+    let marriage: SimpleEvent | undefined;
+    let divorce: SimpleEvent | undefined;
+    for (const evRef of fam.events) {
+      const ev = resolveEvent(evRef);
+      if (!ev) continue;
+      if (ev.type === 'MARR' && !marriage) {
+        marriage = toSimpleEvent(ev);
+      } else if (ev.type === 'DIV' && !divorce) {
+        divorce = toSimpleEvent(ev);
+      }
+    }
+    return {
+      id: fam.id,
+      ...(fam.partner1Id ? { husb: fam.partner1Id } : {}),
+      ...(fam.partner2Id ? { wife: fam.partner2Id } : {}),
+      children: [...fam.childIds],
+      ...(marriage ? { marriage } : {}),
+      ...(divorce ? { divorce } : {}),
+    };
+  });
+
+  return { individuals, families };
+}
+
+// ---------------------------------------------------------------------------
+// Hub-and-Spoke Subgraph Dispatcher
+// ---------------------------------------------------------------------------
+
+/** Converts a `SubgraphResponse` from its source format to `targetFormat` via the Hub-and-Spoke pipeline. */
+export function convertSubgraph<Target extends DataFormat>(
+  response: SubgraphResponse<FormatPayload>,
+  targetFormat: Target,
+): SubgraphResponse<FormatPayload<Target>> {
+  if (response.format === targetFormat) {
+    return response as SubgraphResponse<FormatPayload<Target>>;
+  }
+
+  let hub: HubData;
+  if (response.format === 'hub') {
+    hub = response.data as HubData;
+  } else if (response.format === 'gedcom') {
+    hub = gedcomToHub(response.data as GedcomData);
+  } else if (response.format === 'wikitree') {
+    hub = wikitreeToHub(response.data as WikiTreeData);
+  } else if (response.format === 'simple') {
+    hub = simpleToHub(response.data as SimpleData);
+  } else {
+    throw new Error(`No converter available from "${response.format}" to "${targetFormat}"`);
+  }
+
+  if (targetFormat === 'hub') {
+    return {
+      format: 'hub',
+      data: hub as FormatPayload<Target>,
+      complete: response.complete,
+      ...(response.scope ? { scope: response.scope } : {}),
+    };
+  }
+
+  if (targetFormat === 'simple') {
+    return {
+      format: 'simple',
+      data: hubToSimple(hub) as FormatPayload<Target>,
+      complete: response.complete,
+      ...(response.scope ? { scope: response.scope } : {}),
+    };
+  }
+
+  if (targetFormat === 'wikitree') {
+    return {
+      format: 'wikitree',
+      data: hubToWikiTree(hub) as FormatPayload<Target>,
+      complete: response.complete,
+      ...(response.scope ? { scope: response.scope } : {}),
+    };
+  }
+
+  if (targetFormat === 'gedcom') {
+    return {
+      format: 'gedcom',
+      data: hubToGedcom(hub) as FormatPayload<Target>,
+      complete: response.complete,
+      ...(response.scope ? { scope: response.scope } : {}),
+    };
+  }
+
+  throw new Error(`Cannot convert "${response.format}" into unsupported format "${targetFormat}"`);
+}
+
+// ---------------------------------------------------------------------------
+// Hub -> WikiTree Converter
+// ---------------------------------------------------------------------------
+
+const MAX_NESTED_RELATIVES = 64;
+
+function formatSimpleDateToWikiTree(date?: SimpleDate): string | undefined {
+  if (!date || date.year === undefined || !Number.isInteger(date.year) || date.year <= 0) {
+    return undefined;
+  }
+  const yyyy = String(date.year).padStart(4, '0');
+  const hasValidMonth =
+    date.month !== undefined && Number.isInteger(date.month) && date.month >= 1 && date.month <= 12;
+  const mm = hasValidMonth ? String(date.month).padStart(2, '0') : '00';
+  const hasValidDay =
+    hasValidMonth &&
+    date.day !== undefined &&
+    Number.isInteger(date.day) &&
+    date.day >= 1 &&
+    date.day <= 31;
+  const dd = hasValidDay ? String(date.day).padStart(2, '0') : '00';
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function sexToWikiTreeGender(sex: Sex): string {
+  if (sex === 'M') return 'Male';
+  if (sex === 'F') return 'Female';
+  if (sex === 'X') return 'Non-binary';
+  return '';
+}
+
+/** Deterministic positive 31-bit FNV-1a hash (>= 1) so person IDs stay stable across queries. */
+function hashPersonIdToPositiveInt(id: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  const masked = h & 0x7fffffff;
+  return masked === 0 ? 1 : masked;
+}
+
+/**
+ * Converts canonical `HubData` into WikiTree-shaped profiles (`WikiTreeData`)
+ * so visualization plugins targeting WikiTree's data model work on any OAKS DataSource.
+ */
+export function hubToWikiTree(hub: HubData): WikiTreeData {
+  const personById = new Map<string, HubPerson>();
+  for (const p of hub.people) {
+    personById.set(p.id, p);
+  }
+  const familyById = new Map<string, HubFamily>();
+  for (const f of hub.families) {
+    familyById.set(f.id, f);
+  }
+  const eventById = new Map<string, HubEvent>();
+  for (const ev of hub.events ?? []) {
+    eventById.set(ev.id, ev);
+  }
+  const placeById = new Map<string, HubPlace>();
+  for (const pl of hub.places ?? []) {
+    placeById.set(pl.id, pl);
+  }
+
+  // Deterministic personId -> numeric WikiTree Id stable across independent subgraph queries
+  const numericIdByPersonId = new Map<string, number>();
+  const ownerByNumericId = new Map<number, string>();
+
+  const registerNumericId = (personId: string): number => {
+    const existing = numericIdByPersonId.get(personId);
+    if (existing !== undefined) return existing;
+    let candidate: number;
+    if (/^[1-9]\d*$/.test(personId)) {
+      const parsed = Number(personId);
+      candidate =
+        Number.isSafeInteger(parsed) && parsed <= 0x7fffffff
+          ? parsed
+          : hashPersonIdToPositiveInt(personId);
+    } else {
+      candidate = hashPersonIdToPositiveInt(personId);
+    }
+    while (ownerByNumericId.has(candidate) && ownerByNumericId.get(candidate) !== personId) {
+      candidate = (candidate % 0x7fffffff) + 1;
+    }
+    ownerByNumericId.set(candidate, personId);
+    numericIdByPersonId.set(personId, candidate);
+    return candidate;
+  };
+
+  for (const p of hub.people) {
+    registerNumericId(p.id);
+  }
+  for (const f of hub.families) {
+    if (f.partner1Id) registerNumericId(f.partner1Id);
+    if (f.partner2Id) registerNumericId(f.partner2Id);
+    for (const cid of f.childIds) registerNumericId(cid);
+  }
+
+  const resolveEvent = (ref: string | HubEvent): HubEvent | undefined =>
+    typeof ref === 'string' ? eventById.get(ref) : ref;
+  const resolvePlaceName = (ev?: HubEvent): string | undefined =>
+    ev ? (ev.place?.name ?? (ev.placeId ? placeById.get(ev.placeId)?.name : undefined)) : undefined;
+
+  const resolveParentsForFamily = (fam: HubFamily): { fatherId?: string; motherId?: string } => {
+    const p1 = fam.partner1Id;
+    const p2 = fam.partner2Id;
+    const s1 = p1 ? personById.get(p1)?.sex : undefined;
+    const s2 = p2 ? personById.get(p2)?.sex : undefined;
+
+    if (s1 === 'F' && s2 === 'M') {
+      return { fatherId: p2, motherId: p1 };
+    }
+    if (s1 === 'F' && !p2) {
+      return { motherId: p1 };
+    }
+    if (s2 === 'M' && !p1) {
+      return { fatherId: p2 };
+    }
+    return { fatherId: p1, motherId: p2 };
+  };
+
+  const mediaIndex: Record<string, string> = Object.create(null);
+
+  // First pass: build shallow profile objects (acyclic) for every HubPerson
+  const shallowById = new Map<string, WikiTreePerson>();
+  for (const person of hub.people) {
+    const numericId = registerNumericId(person.id);
+    let birth: HubEvent | undefined;
+    let death: HubEvent | undefined;
+    for (const evRef of person.events) {
+      const ev = resolveEvent(evRef);
+      if (!ev) continue;
+      if (ev.type === 'BIRT' && !birth) birth = ev;
+      else if (ev.type === 'DEAT' && !death) death = ev;
+    }
+
+    const givenParts = (person.primaryName.given ?? '').trim().split(/\s+/).filter(Boolean);
+    const firstName = givenParts[0];
+    const middleName = givenParts.length > 1 ? givenParts.slice(1).join(' ') : undefined;
+    const surname = person.primaryName.surname;
+
+    let fatherNum: number | undefined;
+    let motherNum: number | undefined;
+    for (const fid of person.parentFamilyIds) {
+      const fam = familyById.get(fid);
+      if (!fam) continue;
+      const { fatherId, motherId } = resolveParentsForFamily(fam);
+      if (fatherId && fatherNum === undefined) fatherNum = registerNumericId(fatherId);
+      if (motherId && motherNum === undefined) motherNum = registerNumericId(motherId);
+    }
+
+    const birthDate = formatSimpleDateToWikiTree(birth?.date);
+    const deathDate = formatSimpleDateToWikiTree(death?.date);
+    const birthLocation = resolvePlaceName(birth);
+    const deathLocation = resolvePlaceName(death);
+    const gender = sexToWikiTreeGender(person.sex);
+
+    if (person.primaryMediaId) {
+      mediaIndex[person.id] = person.primaryMediaId;
+    }
+
+    const wtPerson: WikiTreePerson = {
+      Id: numericId,
+      Name: person.id,
+      ...(firstName ? { FirstName: firstName } : {}),
+      ...(middleName ? { MiddleName: middleName } : {}),
+      ...(surname ? { LastNameAtBirth: surname, LastNameCurrent: surname } : {}),
+      ...(person.primaryName.given ? { RealName: person.primaryName.given } : {}),
+      LongName: person.primaryName.full,
+      LongNamePrivate: person.primaryName.full,
+      ...(person.primaryName.prefix ? { Prefix: person.primaryName.prefix } : {}),
+      ...(person.primaryName.suffix ? { Suffix: person.primaryName.suffix } : {}),
+      ...(person.primaryName.nickname ? { Nicknames: person.primaryName.nickname } : {}),
+      ...(gender ? { Gender: gender } : {}),
+      ...(birthDate ? { BirthDate: birthDate } : {}),
+      ...(deathDate ? { DeathDate: deathDate } : {}),
+      ...(birthLocation ? { BirthLocation: birthLocation } : {}),
+      ...(deathLocation ? { DeathLocation: deathLocation } : {}),
+      ...(fatherNum !== undefined ? { Father: fatherNum } : {}),
+      ...(motherNum !== undefined ? { Mother: motherNum } : {}),
+      ...(person.primaryMediaId ? { Photo: person.primaryMediaId } : {}),
+      IsLiving: death ? 0 : 1,
+    };
+    shallowById.set(person.id, wtPerson);
+  }
+
+  // Second pass: attach shallow, non-circular Parents / Spouses / Children / Siblings maps
+  // capped at MAX_NESTED_RELATIVES to prevent O(K^2) memory amplification on giant families.
+  const people: WikiTreePerson[] = hub.people.map((person) => {
+    const base = { ...shallowById.get(person.id)! };
+    const parents: Record<string, WikiTreePerson> = {};
+    const spouses: Record<string, WikiTreePerson> = {};
+    const children: Record<string, WikiTreePerson> = {};
+    const siblings: Record<string, WikiTreePerson> = {};
+
+    let parentCount = 0;
+    let siblingCount = 0;
+    for (const fid of person.parentFamilyIds) {
+      const fam = familyById.get(fid);
+      if (!fam) continue;
+      for (const pid of [fam.partner1Id, fam.partner2Id]) {
+        if (!pid || parentCount >= MAX_NESTED_RELATIVES) continue;
+        const pObj = shallowById.get(pid);
+        if (pObj && !Object.prototype.hasOwnProperty.call(parents, String(pObj.Id))) {
+          parents[String(pObj.Id)] = { ...pObj };
+          parentCount++;
+        }
+      }
+      for (const sibId of fam.childIds) {
+        if (sibId === person.id || siblingCount >= MAX_NESTED_RELATIVES) continue;
+        const sObj = shallowById.get(sibId);
+        if (sObj && !Object.prototype.hasOwnProperty.call(siblings, String(sObj.Id))) {
+          siblings[String(sObj.Id)] = { ...sObj };
+          siblingCount++;
+        }
+      }
+    }
+
+    let spouseCount = 0;
+    let childCount = 0;
+    for (const fid of person.spouseFamilyIds) {
+      const fam = familyById.get(fid);
+      if (!fam) continue;
+      let marriageEv: HubEvent | undefined;
+      for (const evRef of fam.events) {
+        const ev = resolveEvent(evRef);
+        if (ev && ev.type === 'MARR') {
+          marriageEv = ev;
+          break;
+        }
+      }
+      const marriageDate = formatSimpleDateToWikiTree(marriageEv?.date);
+      const marriageLocation = resolvePlaceName(marriageEv);
+
+      for (const pid of [fam.partner1Id, fam.partner2Id]) {
+        if (!pid || pid === person.id || spouseCount >= MAX_NESTED_RELATIVES) continue;
+        const spObj = shallowById.get(pid);
+        if (spObj && !Object.prototype.hasOwnProperty.call(spouses, String(spObj.Id))) {
+          spouses[String(spObj.Id)] = {
+            ...spObj,
+            ...(marriageDate ? { marriage_date: marriageDate } : {}),
+            ...(marriageLocation ? { marriage_location: marriageLocation } : {}),
+          };
+          spouseCount++;
+        }
+      }
+      for (const cid of fam.childIds) {
+        if (childCount >= MAX_NESTED_RELATIVES) continue;
+        const cObj = shallowById.get(cid);
+        if (cObj && !Object.prototype.hasOwnProperty.call(children, String(cObj.Id))) {
+          children[String(cObj.Id)] = { ...cObj };
+          childCount++;
+        }
+      }
+    }
+
+    if (parentCount > 0) base.Parents = parents;
+    if (spouseCount > 0) base.Spouses = spouses;
+    if (childCount > 0) base.Children = children;
+    if (siblingCount > 0) base.Siblings = siblings;
+    return base;
+  });
+
+  const hasMedia = Object.keys(mediaIndex).length > 0;
+  return {
+    people,
+    ...(hasMedia ? { mediaIndex: { ...mediaIndex } } : {}),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Hub -> GEDCOM AST Converter
+// ---------------------------------------------------------------------------
+
+const GEDCOM_MONTHS = [
+  'JAN',
+  'FEB',
+  'MAR',
+  'APR',
+  'MAY',
+  'JUN',
+  'JUL',
+  'AUG',
+  'SEP',
+  'OCT',
+  'NOV',
+  'DEC',
+] as const;
+
+function sanitizeSingleLine(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').trim();
+}
+
+function toGedcomPointer(id: string): string {
+  const clean = id.replace(/[@#\r\n\t\s]+/g, '_').replace(/^_+|_+$/g, '');
+  return `@${clean || 'UNKNOWN'}@`;
+}
+
+function makeGedcomNode(
+  level: number,
+  tag: string,
+  data = '',
+  tree: GedcomRecord[] = [],
+  pointer = '',
+): GedcomRecord {
+  return { level, pointer, tag, data, tree };
+}
+
+function formatGedcomDateParts(parts: SimpleDateParts): string {
+  const segs: string[] = [];
+  if (parts.day !== undefined && parts.day >= 1 && parts.day <= 31) {
+    segs.push(String(parts.day));
+  }
+  if (parts.month !== undefined && parts.month >= 1 && parts.month <= 12) {
+    segs.push(GEDCOM_MONTHS[parts.month - 1]!);
+  }
+  if (parts.year !== undefined) {
+    segs.push(String(parts.year));
+  }
+  return segs.join(' ');
+}
+
+function formatSimpleDateToGedcom(date?: SimpleDate): string | undefined {
+  if (!date) return undefined;
+  const start = formatGedcomDateParts(date);
+  if (!start) return date.raw ? sanitizeSingleLine(date.raw) || undefined : undefined;
+  const end = date.end ? formatGedcomDateParts(date.end) : '';
+  switch (date.qualifier) {
+    case 'about':
+      return `ABT ${start}`;
+    case 'before':
+      return `BEF ${start}`;
+    case 'after':
+      return `AFT ${start}`;
+    case 'calculated':
+      return `CAL ${start}`;
+    case 'estimated':
+      return `EST ${start}`;
+    case 'between':
+      return end ? `BET ${start} AND ${end}` : `BET ${start}`;
+    case 'from_to':
+      return end ? `FROM ${start} TO ${end}` : `FROM ${start}`;
+    default:
+      return start;
+  }
+}
+
+function makeMultilineGedcomNode(
+  level: number,
+  tag: string,
+  text: string,
+  pointer = '',
+): GedcomRecord {
+  const lines = text.split(/\r?\n/);
+  const children: GedcomRecord[] = lines
+    .slice(1)
+    .map((line) => makeGedcomNode(level + 1, 'CONT', line));
+  return makeGedcomNode(level, tag, lines[0] ?? '', children, pointer);
+}
+
+/**
+ * Converts canonical `HubData` into a GEDCOM AST (`GedcomData`) so plugins
+ * targeting GEDCOM records work seamlessly on WikiTree, Hub, or Simple sources.
+ */
+export function hubToGedcom(hub: HubData): GedcomData {
+  const eventById = new Map<string, HubEvent>();
+  for (const ev of hub.events ?? []) {
+    eventById.set(ev.id, ev);
+  }
+  const placeById = new Map<string, HubPlace>();
+  for (const pl of hub.places ?? []) {
+    placeById.set(pl.id, pl);
+  }
+  const citationById = new Map<string, HubCitation>();
+  for (const cit of hub.citations ?? []) {
+    citationById.set(cit.id, cit);
+  }
+  const noteById = new Map<string, HubNote>();
+  for (const note of hub.notes ?? []) {
+    noteById.set(note.id, note);
+  }
+  // Track notes that were already emitted inline so we don't duplicate them as top-level NOTE records
+  const inlineEmittedNoteIds = new Set<string>();
+
+  const resolveEvent = (ref: string | HubEvent): HubEvent | undefined =>
+    typeof ref === 'string' ? eventById.get(ref) : ref;
+  const resolveCitation = (ref: string | HubCitation): HubCitation | undefined =>
+    typeof ref === 'string' ? citationById.get(ref) : ref;
+  const resolvePlace = (ev: HubEvent): HubPlace | undefined =>
+    ev.place ?? (ev.placeId ? placeById.get(ev.placeId) : undefined);
+
+  const mediaIndex: Record<string, string> = Object.create(null);
+  const trackMediaId = (mid: string, filename?: string) => {
+    mediaIndex[mid] = mid;
+    mediaIndex[mid.toLowerCase()] = mid;
+    if (filename) {
+      mediaIndex[filename.replace(/\\/g, '/').toLowerCase()] = mid;
+    }
+  };
+
+  for (const m of hub.media ?? []) {
+    trackMediaId(m.id, m.filename);
+  }
+
+  const buildNoteNodes = (
+    refs: (string | HubNote)[] | undefined,
+    level: number,
+  ): GedcomRecord[] => {
+    const out: GedcomRecord[] = [];
+    for (const ref of refs ?? []) {
+      if (typeof ref === 'string') {
+        if (noteById.has(ref)) {
+          out.push(makeGedcomNode(level, 'NOTE', toGedcomPointer(ref)));
+        } else {
+          out.push(makeMultilineGedcomNode(level, 'NOTE', ref));
+        }
+      } else {
+        inlineEmittedNoteIds.add(ref.id);
+        out.push(makeMultilineGedcomNode(level, 'NOTE', ref.text));
+      }
+    }
+    return out;
+  };
+
+  const buildCitationNodes = (
+    refs: (string | HubCitation)[] | undefined,
+    level: number,
+  ): GedcomRecord[] => {
+    const out: GedcomRecord[] = [];
+    for (const ref of refs ?? []) {
+      const cit = resolveCitation(ref);
+      if (!cit) continue;
+      const children: GedcomRecord[] = [];
+      if (cit.page) children.push(makeGedcomNode(level + 1, 'PAGE', sanitizeSingleLine(cit.page)));
+      if (cit.date || cit.text) {
+        const dataChildren: GedcomRecord[] = [];
+        const dateStr = formatSimpleDateToGedcom(cit.date);
+        if (dateStr) dataChildren.push(makeGedcomNode(level + 2, 'DATE', dateStr));
+        if (cit.text) dataChildren.push(makeMultilineGedcomNode(level + 2, 'TEXT', cit.text));
+        children.push(makeGedcomNode(level + 1, 'DATA', '', dataChildren));
+      }
+      if (cit.confidence !== undefined) {
+        children.push(makeGedcomNode(level + 1, 'QUAY', String(cit.confidence)));
+      }
+      children.push(...buildNoteNodes(cit.notes, level + 1));
+      const data = cit.sourceId
+        ? toGedcomPointer(cit.sourceId)
+        : sanitizeSingleLine(cit.source?.title ?? '');
+      out.push(makeGedcomNode(level, 'SOUR', data, children));
+    }
+    return out;
+  };
+
+  const buildEventNode = (ev: HubEvent, level: number): GedcomRecord => {
+    const tag = /^[A-Z0-9_]{2,15}$/.test(ev.type) ? ev.type : 'EVEN';
+    const children: GedcomRecord[] = [];
+    if (ev.label && ev.label !== tag) {
+      children.push(makeGedcomNode(level + 1, 'TYPE', sanitizeSingleLine(ev.label)));
+    }
+    const dateStr = formatSimpleDateToGedcom(ev.date);
+    if (dateStr) children.push(makeGedcomNode(level + 1, 'DATE', dateStr));
+    const place = resolvePlace(ev);
+    if (place?.name) {
+      const placeChildren: GedcomRecord[] = [];
+      if (place.coordinates) {
+        const lat = `${place.coordinates.lat >= 0 ? 'N' : 'S'}${Math.abs(place.coordinates.lat)}`;
+        const lng = `${place.coordinates.lng >= 0 ? 'E' : 'W'}${Math.abs(place.coordinates.lng)}`;
+        placeChildren.push(
+          makeGedcomNode(level + 2, 'MAP', '', [
+            makeGedcomNode(level + 3, 'LATI', lat),
+            makeGedcomNode(level + 3, 'LONG', lng),
+          ]),
+        );
+      }
+      children.push(
+        makeGedcomNode(level + 1, 'PLAC', sanitizeSingleLine(place.name), placeChildren),
+      );
+    }
+    children.push(...buildCitationNodes(ev.citations, level + 1));
+    children.push(...buildNoteNodes(ev.notes, level + 1));
+    for (const mid of ev.mediaIds ?? []) {
+      trackMediaId(mid);
+      children.push(
+        makeGedcomNode(level + 1, 'OBJE', '', [
+          makeGedcomNode(level + 2, 'FILE', sanitizeSingleLine(mid)),
+        ]),
+      );
+    }
+    return makeGedcomNode(
+      level,
+      tag,
+      ev.description ? sanitizeSingleLine(ev.description) : '',
+      children,
+    );
+  };
+
+  const buildNameNode = (name: HubName): GedcomRecord => {
+    const cleanGiven = name.given ? sanitizeSingleLine(name.given).replace(/\//g, ' ').trim() : '';
+    const cleanSurname = name.surname
+      ? sanitizeSingleLine(name.surname).replace(/\//g, ' ').trim()
+      : '';
+    const cleanSuffix = name.suffix
+      ? sanitizeSingleLine(name.suffix).replace(/\//g, ' ').trim()
+      : '';
+    const formatted =
+      cleanGiven || cleanSurname
+        ? `${cleanGiven} /${cleanSurname}/${cleanSuffix ? ` ${cleanSuffix}` : ''}`.trim()
+        : sanitizeSingleLine(name.full).replace(/\//g, ' ').trim();
+    const children: GedcomRecord[] = [];
+    if (name.type) children.push(makeGedcomNode(2, 'TYPE', sanitizeSingleLine(name.type)));
+    if (name.prefix) children.push(makeGedcomNode(2, 'NPFX', sanitizeSingleLine(name.prefix)));
+    if (name.given) children.push(makeGedcomNode(2, 'GIVN', sanitizeSingleLine(name.given)));
+    if (name.nickname) children.push(makeGedcomNode(2, 'NICK', sanitizeSingleLine(name.nickname)));
+    if (name.surname) children.push(makeGedcomNode(2, 'SURN', sanitizeSingleLine(name.surname)));
+    if (name.suffix) children.push(makeGedcomNode(2, 'NSFX', sanitizeSingleLine(name.suffix)));
+    return makeGedcomNode(1, 'NAME', formatted, children);
+  };
+
+  const records: GedcomRecord[] = [];
+
+  for (const person of hub.people) {
+    const tree: GedcomRecord[] = [];
+    tree.push(buildNameNode(person.primaryName));
+    for (const alt of person.alternateNames ?? []) {
+      tree.push(buildNameNode(alt));
+    }
+    if (person.sex !== 'U') {
+      tree.push(makeGedcomNode(1, 'SEX', person.sex));
+    }
+
+    // Track OCCU/EDUC values emitted as events so attributes don't duplicate them on round-trip
+    const emittedEventTags = new Set<string>();
+    for (const evRef of person.events) {
+      const ev = resolveEvent(evRef);
+      if (ev) {
+        if (ev.description) {
+          emittedEventTags.add(`${ev.type}@@${sanitizeSingleLine(ev.description)}`);
+        }
+        tree.push(buildEventNode(ev, 1));
+      }
+    }
+    for (const attr of person.attributes ?? []) {
+      const colonIdx = attr.type.indexOf(':');
+      const rawTag = colonIdx !== -1 ? attr.type.slice(0, colonIdx) : attr.type;
+      const subtype = colonIdx !== -1 ? attr.type.slice(colonIdx + 1) : '';
+      const tag = /^[A-Z0-9_]{2,15}$/.test(rawTag) ? rawTag : 'FACT';
+      const cleanVal = sanitizeSingleLine(attr.value);
+      if (emittedEventTags.has(`${tag}@@${cleanVal}`)) continue;
+      const attrChildren = buildNoteNodes(attr.notes, 2);
+      if (subtype) {
+        attrChildren.unshift(makeGedcomNode(2, 'TYPE', sanitizeSingleLine(subtype)));
+      }
+      tree.push(makeGedcomNode(1, tag, cleanVal, attrChildren));
+    }
+    for (const fid of person.parentFamilyIds) {
+      tree.push(makeGedcomNode(1, 'FAMC', toGedcomPointer(fid)));
+    }
+    for (const fid of person.spouseFamilyIds) {
+      tree.push(makeGedcomNode(1, 'FAMS', toGedcomPointer(fid)));
+    }
+    for (const link of person.externalLinks ?? []) {
+      tree.push(makeGedcomNode(1, 'WWW', sanitizeSingleLine(link.url)));
+    }
+    const orderedMedia = person.primaryMediaId
+      ? [person.primaryMediaId, ...person.mediaIds.filter((id) => id !== person.primaryMediaId)]
+      : person.mediaIds;
+    for (const mid of orderedMedia) {
+      trackMediaId(mid);
+      tree.push(
+        makeGedcomNode(1, 'OBJE', '', [makeGedcomNode(2, 'FILE', sanitizeSingleLine(mid))]),
+      );
+    }
+    tree.push(...buildCitationNodes(person.citations, 1));
+    tree.push(...buildNoteNodes(person.notes, 1));
+
+    records.push(makeGedcomNode(0, 'INDI', '', tree, toGedcomPointer(person.id)));
+  }
+
+  for (const fam of hub.families) {
+    const tree: GedcomRecord[] = [];
+    if (fam.partner1Id) tree.push(makeGedcomNode(1, 'HUSB', toGedcomPointer(fam.partner1Id)));
+    if (fam.partner2Id) tree.push(makeGedcomNode(1, 'WIFE', toGedcomPointer(fam.partner2Id)));
+    for (const cid of fam.childIds) {
+      tree.push(makeGedcomNode(1, 'CHIL', toGedcomPointer(cid)));
+    }
+    for (const evRef of fam.events) {
+      const ev = resolveEvent(evRef);
+      if (ev) tree.push(buildEventNode(ev, 1));
+    }
+    for (const mid of fam.mediaIds ?? []) {
+      trackMediaId(mid);
+      tree.push(
+        makeGedcomNode(1, 'OBJE', '', [makeGedcomNode(2, 'FILE', sanitizeSingleLine(mid))]),
+      );
+    }
+    tree.push(...buildCitationNodes(fam.citations, 1));
+    tree.push(...buildNoteNodes(fam.notes, 1));
+    records.push(makeGedcomNode(0, 'FAM', '', tree, toGedcomPointer(fam.id)));
+  }
+
+  for (const src of hub.sources ?? []) {
+    const tree: GedcomRecord[] = [];
+    if (src.title) tree.push(makeGedcomNode(1, 'TITL', sanitizeSingleLine(src.title)));
+    if (src.author) tree.push(makeGedcomNode(1, 'AUTH', sanitizeSingleLine(src.author)));
+    if (src.publication) tree.push(makeGedcomNode(1, 'PUBL', sanitizeSingleLine(src.publication)));
+    if (src.repository) tree.push(makeGedcomNode(1, 'REPO', sanitizeSingleLine(src.repository)));
+    tree.push(...buildNoteNodes(src.notes, 1));
+    records.push(makeGedcomNode(0, 'SOUR', '', tree, toGedcomPointer(src.id)));
+  }
+
+  for (const note of hub.notes ?? []) {
+    if (inlineEmittedNoteIds.has(note.id)) continue;
+    records.push(makeMultilineGedcomNode(0, 'NOTE', note.text, toGedcomPointer(note.id)));
+  }
+
+  const hasMedia = Object.keys(mediaIndex).length > 0;
+  return {
+    records,
+    ...(hasMedia ? { mediaIndex: { ...mediaIndex } } : {}),
+  };
+}
+
+/** Converts a flattened `SimpleData` subgraph into the normalized `HubData` relational model. */
+export function simpleToHub(simple: SimpleData): HubData {
+  let seq = 0;
+  const allEvents: HubEvent[] = [];
+  const placesByName = new Map<string, HubPlace>();
+  const allNotes: HubNote[] = [];
+
+  const getOrCreatePlace = (name: string): HubPlace => {
+    const existing = placesByName.get(name);
+    if (existing) return existing;
+    const place: HubPlace = { id: `SPL_${++seq}`, name };
+    placesByName.set(name, place);
+    return place;
+  };
+
+  const pushEvent = (type: string, ev: SimpleEvent): HubEvent => {
+    const place = ev.place ? getOrCreatePlace(ev.place) : undefined;
+    const hubEv: HubEvent = {
+      id: `SE_${++seq}`,
+      type,
+      ...(ev.date ? { date: ev.date } : {}),
+      ...(place ? { placeId: place.id, place } : {}),
+      ...(ev.description ? { description: ev.description } : {}),
+    };
+    allEvents.push(hubEv);
+    return hubEv;
+  };
+
+  const people: HubPerson[] = simple.individuals.map((ind) => {
+    const events: HubEvent[] = [];
+    if (ind.birth) events.push(pushEvent('BIRT', ind.birth));
+    if (ind.death) events.push(pushEvent('DEAT', ind.death));
+    for (const oe of ind.otherEvents ?? []) {
+      events.push(pushEvent(oe.type ?? 'EVEN', oe));
+    }
+
+    const attributes: HubAttribute[] = [];
+    for (const occu of ind.occupations ?? []) {
+      attributes.push({ type: 'OCCU', value: occu });
+    }
+    for (const titl of ind.titles ?? []) {
+      attributes.push({ type: 'TITL', value: titl });
+    }
+
+    const notes: HubNote[] = [];
+    for (const text of ind.notes ?? []) {
+      const note: HubNote = { id: `SN_${++seq}`, text };
+      allNotes.push(note);
+      notes.push(note);
+    }
+
+    return {
+      id: ind.id,
+      primaryName: { ...ind.name },
+      ...(ind.alternateNames ? { alternateNames: ind.alternateNames.map((n) => ({ ...n })) } : {}),
+      sex: ind.sex,
+      events,
+      parentFamilyIds: [...ind.famc],
+      spouseFamilyIds: [...ind.fams],
+      mediaIds: [...ind.mediaIds],
+      ...(ind.primaryMediaId ? { primaryMediaId: ind.primaryMediaId } : {}),
+      ...(attributes.length > 0 ? { attributes } : {}),
+      ...(notes.length > 0 ? { notes } : {}),
+      ...(ind.externalLinks ? { externalLinks: ind.externalLinks } : {}),
+    };
+  });
+
+  const families: HubFamily[] = simple.families.map((fam) => {
+    const events: HubEvent[] = [];
+    if (fam.marriage) events.push(pushEvent('MARR', fam.marriage));
+    if (fam.divorce) events.push(pushEvent('DIV', fam.divorce));
+    return {
+      id: fam.id,
+      ...(fam.husb ? { partner1Id: fam.husb } : {}),
+      ...(fam.wife ? { partner2Id: fam.wife } : {}),
+      childIds: [...fam.children],
+      events,
+    };
+  });
+
+  const places = [...placesByName.values()];
+  return {
+    people,
+    families,
+    ...(allEvents.length > 0 ? { events: allEvents } : {}),
+    ...(places.length > 0 ? { places } : {}),
+    ...(allNotes.length > 0 ? { notes: allNotes } : {}),
+  };
+}

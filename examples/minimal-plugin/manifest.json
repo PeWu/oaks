@@ -1,0 +1,21 @@
+{
+  "id": "minimal-plugin",
+  "title": "Minimal Starter",
+  "description": "Minimal OAKS v1 starter plugin showing a person's name with clickable links to parents and children.",
+  "author": "OAKS Contributors",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "protocolVersion": "1",
+  "bundleUrl": "./dist/plugin.js",
+  "sha256": "00eec34c7dc61352706174b8514ef91765d32f2054545a70030b87a299db6ce9",
+  "networkAccess": [],
+  "supportedFormats": [
+    "simple"
+  ],
+  "capabilities": {
+    "queries": [
+      "getPeople"
+    ],
+    "requiresCompleteDataset": false
+  }
+}

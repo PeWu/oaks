@@ -1,0 +1,511 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { GedcomData, PluginManifest, WikiTreeData } from '@oaksjs/plugin/types';
+import { PluginBundleLoader } from './bundle-loader.js';
+import {
+  convertSubgraph,
+  gedcomToHub,
+  hubToGedcom,
+  hubToSimple,
+  hubToWikiTree,
+  negotiateFormat,
+  simpleToHub,
+  wikitreeToHub,
+} from './converters.js';
+import { sha256Hex } from './crypto.js';
+import {
+  buildHostFrameSrcDirective,
+  buildPluginCsp,
+  buildPrintHtmlDocument,
+  buildSrcdocHtml,
+} from './csp.js';
+import { parseGedcomDateToSimple } from './date-parser.js';
+import type { DataSource } from './datasource-interface.js';
+import { validateAndOpenPersonLink } from './link-validator.js';
+import { MediaProxy } from './media-proxy.js';
+import { QueryCache, RateLimiter } from './rate-limiter.js';
+import { foldDiacritics, HybridPersonSearch } from './search-index.js';
+
+describe('CSP & srcdoc builder', () => {
+  it('builds offline-enforced CSP and places meta CSP first in head', () => {
+    const nonce = '0123456789abcdef0123456789abcdef';
+    const csp = buildPluginCsp({ nonce });
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain(`script-src 'nonce-${nonce}' blob:`);
+    expect(csp).toContain('worker-src blob:');
+    expect(csp).not.toContain('connect-src');
+
+    const html = buildSrcdocHtml({ nonce, bootstrapToken: 'tok', csp, title: 'Test' });
+    expect(html.indexOf('<meta http-equiv="Content-Security-Policy"')).toBeLessThan(
+      html.indexOf('<meta charset='),
+    );
+  });
+
+  it('relaxes only connect-src and img-src for valid networkAccess origins', () => {
+    const nonce = '0123456789abcdef0123456789abcdef';
+    const csp = buildPluginCsp({ nonce, networkAccess: ['https://tile.openstreetmap.org'] });
+    expect(csp).toContain('connect-src https://tile.openstreetmap.org');
+    expect(csp).toContain('img-src blob: data: https://tile.openstreetmap.org');
+    expect(csp).toContain(`script-src 'nonce-${nonce}' blob:`);
+    expect(() => buildPluginCsp({ nonce, networkAccess: ['https://*.evil.com'] })).toThrow();
+  });
+
+  it('builds host frame-src directives and print-html zero-egress wrapper', () => {
+    expect(buildHostFrameSrcDirective()).toBe("frame-src 'none'");
+    expect(buildHostFrameSrcDirective({ devMode: true })).toContain('http://localhost:*');
+    const wrapped = buildPrintHtmlDocument(
+      '<html><head><title>x</title></head><body>Hi</body></html>',
+    );
+    expect(wrapped).toContain("default-src 'none'");
+    expect(wrapped.indexOf('Content-Security-Policy')).toBeLessThan(wrapped.indexOf('<title>'));
+  });
+});
+
+describe('SHA-256 bundle verification & caching', () => {
+  it('verifies matching SHA-256, caches in memory, and rejects 1-byte tamper', async () => {
+    const bundleText = 'console.log("hello oaks");';
+    const hash = await sha256Hex(bundleText);
+    const manifest: PluginManifest = {
+      id: 'sample-plugin',
+      title: 'Sample',
+      description: 'Sample plugin',
+      author: 'Test',
+      protocolVersion: '1',
+      bundleUrl: 'https://example.test/plugin.js',
+      sha256: hash,
+      networkAccess: [],
+      supportedFormats: ['simple'],
+      capabilities: { queries: ['getAll'] },
+    };
+
+    const fetchMock = vi.fn(async () => new Response(bundleText, { status: 200 }));
+    const loader = new PluginBundleLoader({ fetchImpl: fetchMock as unknown as typeof fetch });
+    const loaded1 = await loader.loadVerifiedBundle(manifest);
+    const loaded2 = await loader.loadVerifiedBundle(manifest);
+    expect(loaded1.bundleText).toBe(bundleText);
+    expect(loaded2.bundleText).toBe(bundleText);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // 1-byte tamper must fail
+    const tamperedFetch = vi.fn(async () => new Response(bundleText + ' ', { status: 200 }));
+    const loader2 = new PluginBundleLoader({
+      fetchImpl: tamperedFetch as unknown as typeof fetch,
+    });
+    await expect(loader2.loadVerifiedBundle(manifest)).rejects.toThrow(/SHA-256/);
+  });
+});
+
+describe('Date parser & Hub-and-Spoke converters', () => {
+  it('parses GEDCOM qualifiers, ranges, calendar escapes, and WikiTree ISO dates', () => {
+    expect(parseGedcomDateToSimple('14 MAY 1892')).toMatchObject({
+      qualifier: 'exact',
+      year: 1892,
+      month: 5,
+      day: 14,
+    });
+    expect(parseGedcomDateToSimple('ABT 1850')).toMatchObject({
+      qualifier: 'about',
+      year: 1850,
+    });
+    expect(parseGedcomDateToSimple('BEF JAN 1900')).toMatchObject({
+      qualifier: 'before',
+      year: 1900,
+      month: 1,
+    });
+    expect(parseGedcomDateToSimple('AFT 1776')).toMatchObject({
+      qualifier: 'after',
+      year: 1776,
+    });
+    expect(parseGedcomDateToSimple('BET 1820 AND 1825')).toMatchObject({
+      qualifier: 'between',
+      year: 1820,
+      end: { year: 1825 },
+    });
+    expect(parseGedcomDateToSimple('FROM 1910 TO 1918')).toMatchObject({
+      qualifier: 'from_to',
+      year: 1910,
+      end: { year: 1918 },
+    });
+    expect(parseGedcomDateToSimple('@#DJULIAN@ CAL 1705')).toMatchObject({
+      qualifier: 'calculated',
+      year: 1705,
+    });
+    expect(parseGedcomDateToSimple('1845-06-00')).toMatchObject({
+      qualifier: 'exact',
+      year: 1845,
+      month: 6,
+    });
+    expect(parseGedcomDateToSimple('0000-00-00')).toBeUndefined();
+  });
+
+  it('converts GEDCOM AST -> Hub (preserving MAP coords, notes, sources, WWW, frontiers) -> Simple', () => {
+    const gedcom: GedcomData = {
+      records: [
+        {
+          level: 0,
+          pointer: '@I1@',
+          tag: 'INDI',
+          data: '',
+          tree: [
+            { level: 1, pointer: '', tag: 'NAME', data: 'Jan /Kowalski/', tree: [] },
+            { level: 1, pointer: '', tag: 'SEX', data: 'M', tree: [] },
+            {
+              level: 1,
+              pointer: '',
+              tag: 'BIRT',
+              data: '',
+              tree: [
+                { level: 2, pointer: '', tag: 'DATE', data: 'ABT 1890', tree: [] },
+                {
+                  level: 2,
+                  pointer: '',
+                  tag: 'PLAC',
+                  data: 'Kraków, Polska',
+                  tree: [
+                    {
+                      level: 3,
+                      pointer: '',
+                      tag: 'MAP',
+                      data: '',
+                      tree: [
+                        { level: 4, pointer: '', tag: 'LATI', data: 'N50.0647', tree: [] },
+                        { level: 4, pointer: '', tag: 'LONG', data: 'E19.9450', tree: [] },
+                      ],
+                    },
+                  ],
+                },
+                {
+                  level: 2,
+                  pointer: '',
+                  tag: 'SOUR',
+                  data: '@S1@',
+                  tree: [{ level: 3, pointer: '', tag: 'PAGE', data: 'p. 42', tree: [] }],
+                },
+              ],
+            },
+            { level: 1, pointer: '', tag: 'FAMC', data: '@F_UNFETCHED@', tree: [] },
+            { level: 1, pointer: '', tag: 'WWW', data: 'https://example.org/jan', tree: [] },
+            { level: 1, pointer: '', tag: 'NOTE', data: 'Builder in Kraków', tree: [] },
+          ],
+        },
+        {
+          level: 0,
+          pointer: '@S1@',
+          tag: 'SOUR',
+          data: '',
+          tree: [{ level: 1, pointer: '', tag: 'TITL', data: 'Parish Register', tree: [] }],
+        },
+      ],
+    };
+
+    const hub = gedcomToHub(gedcom);
+    expect(hub.people).toHaveLength(1);
+    expect(hub.people[0]!.parentFamilyIds).toEqual(['F_UNFETCHED']);
+    expect(hub.places?.[0]?.coordinates).toEqual({ lat: 50.0647, lng: 19.945 });
+    expect(hub.sources?.[0]?.title).toBe('Parish Register');
+    expect(hub.people[0]!.externalLinks).toEqual([{ url: 'https://example.org/jan' }]);
+
+    const simple = hubToSimple(hub);
+    expect(simple.individuals[0]!.name).toMatchObject({ given: 'Jan', surname: 'Kowalski' });
+    expect(simple.individuals[0]!.famc).toEqual(['F_UNFETCHED']);
+    expect(simple.individuals[0]!.birth?.place).toBe('Kraków, Polska');
+    expect(simple.individuals[0]!.birth?.date?.qualifier).toBe('about');
+  });
+
+  it('converts WikiTree profiles -> Hub -> Simple synthesizing first-class families', () => {
+    const wt: WikiTreeData = {
+      people: [
+        {
+          Id: 10,
+          Name: 'Windsor-1',
+          FirstName: 'Elizabeth',
+          LastNameAtBirth: 'Windsor',
+          Gender: 'Female',
+          BirthDate: '1926-04-21',
+          Father: 20,
+          Mother: 21,
+          Spouses: {
+            '11': { Id: 11, Name: 'Mountbatten-1', FirstName: 'Philip', Gender: 'Male' },
+          },
+        },
+        {
+          Id: 20,
+          Name: 'Windsor-2',
+          FirstName: 'George',
+          LastNameAtBirth: 'Windsor',
+          Gender: 'Male',
+        },
+      ],
+    };
+    const hub = wikitreeToHub(wt);
+    expect(hub.people).toHaveLength(2);
+    expect(hub.families.length).toBeGreaterThanOrEqual(2);
+    const simple = convertSubgraph({ format: 'wikitree', data: wt, complete: false }, 'simple');
+    expect(simple.format).toBe('simple');
+    expect(simple.data.individuals.find((i) => i.id === 'Windsor-1')?.famc.length).toBe(1);
+    expect(simple.data.individuals.find((i) => i.id === 'Windsor-1')?.externalLinks?.[0]?.url).toBe(
+      'https://www.wikitree.com/wiki/Windsor-1',
+    );
+  });
+
+  it('negotiates direct passthrough first, then highest-priority convertible format', () => {
+    expect(negotiateFormat('gedcom', ['gedcom', 'simple'])).toBe('gedcom');
+    expect(negotiateFormat('wikitree', ['gedcom', 'wikitree'])).toBe('wikitree');
+    expect(negotiateFormat('wikitree', ['gedcom', 'simple'])).toBe('gedcom');
+    expect(negotiateFormat('gedcom', ['hub', 'simple'])).toBe('hub');
+    expect(negotiateFormat('gedcom', ['wikitree'])).toBe('wikitree');
+    expect(negotiateFormat('simple', ['gedcom'])).toBe('gedcom');
+    expect(negotiateFormat('gedcom', ['gramps'])).toBeNull();
+  });
+
+  it('converts Hub -> WikiTree with stable cross-query IDs, marriage metadata, and safe dates', () => {
+    const hub = simpleToHub({
+      individuals: [
+        {
+          id: 'I1',
+          name: { given: 'Jan Maria', surname: 'Kowalski', full: 'Jan Maria Kowalski' },
+          sex: 'M',
+          birth: { date: { year: 1980, month: 5, day: 14 }, place: 'Kraków' },
+          occupations: ['Engineer'],
+          titles: ['Dr.'],
+          notes: ['Biographical note'],
+          famc: ['F1'],
+          fams: ['F2'],
+          mediaIds: ['photo-1'],
+          primaryMediaId: 'photo-1',
+        },
+        {
+          id: 'I2',
+          name: { given: 'Piotr', surname: 'Kowalski', full: 'Piotr Kowalski' },
+          sex: 'M',
+          birth: { date: { year: -44 } },
+          famc: [],
+          fams: ['F1'],
+          mediaIds: [],
+        },
+        {
+          id: 'I3',
+          name: { given: 'Anna', surname: 'Nowak', full: 'Anna Nowak' },
+          sex: 'F',
+          famc: [],
+          fams: ['F1'],
+          mediaIds: [],
+        },
+        {
+          id: 'I4',
+          name: { given: 'Ewa', surname: 'Zielińska', full: 'Ewa Zielińska' },
+          sex: 'F',
+          famc: [],
+          fams: ['F2'],
+          mediaIds: [],
+        },
+      ],
+      families: [
+        { id: 'F1', husb: 'I2', wife: 'I3', children: ['I1'] },
+        {
+          id: 'F2',
+          husb: 'I1',
+          wife: 'I4',
+          children: [],
+          marriage: { date: { year: 2005, month: 6, day: 12 }, place: 'Gdańsk' },
+        },
+      ],
+    });
+
+    // simpleToHub must preserve occupations, titles, notes, and top-level events/places
+    expect(hub.people[0]?.attributes).toEqual([
+      { type: 'OCCU', value: 'Engineer' },
+      { type: 'TITL', value: 'Dr.' },
+    ]);
+    expect(hub.notes).toHaveLength(1);
+    expect(hub.places?.length).toBeGreaterThanOrEqual(2);
+
+    const wt = hubToWikiTree(hub);
+    expect(wt.people).toHaveLength(4);
+    const jan = wt.people.find((p) => p.Name === 'I1')!;
+    const piotr = wt.people.find((p) => p.Name === 'I2')!;
+    const anna = wt.people.find((p) => p.Name === 'I3')!;
+    const ewa = wt.people.find((p) => p.Name === 'I4')!;
+    expect(jan.FirstName).toBe('Jan');
+    expect(jan.MiddleName).toBe('Maria');
+    expect(jan.LastNameAtBirth).toBe('Kowalski');
+    expect(jan.BirthDate).toBe('1980-05-14');
+    expect(jan.BirthLocation).toBe('Kraków');
+    expect(piotr.BirthDate).toBeUndefined(); // Negative BCE year omitted rather than malformed
+    expect(jan.Father).toBe(piotr.Id);
+    expect(jan.Mother).toBe(anna.Id);
+    const spMap = jan.Spouses as Record<string, Record<string, unknown>>;
+    expect(spMap[String(ewa.Id)]?.marriage_date).toBe('2005-06-12');
+    expect(spMap[String(ewa.Id)]?.marriage_location).toBe('Gdańsk');
+    expect(wt.mediaIndex?.['I1']).toBe('photo-1');
+    expect(() => JSON.stringify(wt)).not.toThrow();
+
+    // Independent second query containing only Piotr must produce the EXACT same numeric Id
+    const wtSecondQuery = hubToWikiTree(
+      simpleToHub({
+        individuals: [
+          {
+            id: 'I2',
+            name: { given: 'Piotr', surname: 'Kowalski', full: 'Piotr Kowalski' },
+            sex: 'M',
+            famc: [],
+            fams: [],
+            mediaIds: [],
+          },
+        ],
+        families: [],
+      }),
+    );
+    expect(wtSecondQuery.people[0]?.Id).toBe(piotr.Id);
+
+    // Verify full convertSubgraph round-trip hub -> wikitree -> simple
+    const viaSubgraph = convertSubgraph({ format: 'hub', data: hub, complete: true }, 'wikitree');
+    expect(viaSubgraph.format).toBe('wikitree');
+    const backToSimple = convertSubgraph(viaSubgraph, 'simple');
+    expect(backToSimple.data.individuals.find((i) => i.id === 'I1')?.name.full).toBe(
+      'Jan Maria Kowalski',
+    );
+  });
+
+  it('converts Hub -> GEDCOM AST preserving names, dates, MAP coordinates, sources, and families', () => {
+    const hub = gedcomToHub({
+      records: [
+        {
+          level: 0,
+          pointer: '@I1@',
+          tag: 'INDI',
+          data: '',
+          tree: [
+            { level: 1, pointer: '', tag: 'NAME', data: 'Jan /Kowalski/', tree: [] },
+            { level: 1, pointer: '', tag: 'SEX', data: 'M', tree: [] },
+            {
+              level: 1,
+              pointer: '',
+              tag: 'BIRT',
+              data: '',
+              tree: [
+                { level: 2, pointer: '', tag: 'DATE', data: 'ABT 1890', tree: [] },
+                {
+                  level: 2,
+                  pointer: '',
+                  tag: 'PLAC',
+                  data: 'Kraków',
+                  tree: [
+                    {
+                      level: 3,
+                      pointer: '',
+                      tag: 'MAP',
+                      data: '',
+                      tree: [
+                        { level: 4, pointer: '', tag: 'LATI', data: 'N50.0647', tree: [] },
+                        { level: 4, pointer: '', tag: 'LONG', data: 'E19.945', tree: [] },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+            { level: 1, pointer: '', tag: 'FAMC', data: '@F1@', tree: [] },
+          ],
+        },
+        {
+          level: 0,
+          pointer: '@F1@',
+          tag: 'FAM',
+          data: '',
+          tree: [{ level: 1, pointer: '', tag: 'CHIL', data: '@I1@', tree: [] }],
+        },
+      ],
+    });
+
+    const ged = hubToGedcom(hub);
+    expect(ged.records.some((r) => r.tag === 'INDI' && r.pointer === '@I1@')).toBe(true);
+    expect(ged.records.some((r) => r.tag === 'FAM' && r.pointer === '@F1@')).toBe(true);
+
+    // Round-trip back through gedcomToHub
+    const roundTripped = gedcomToHub(ged);
+    expect(roundTripped.people[0]?.primaryName.full).toBe('Jan Kowalski');
+    expect(roundTripped.places?.[0]?.coordinates).toEqual({ lat: 50.0647, lng: 19.945 });
+    expect(roundTripped.families[0]?.childIds).toEqual(['I1']);
+  });
+});
+
+describe('External link validation, MediaProxy LRU, RateLimiter & Hybrid Search', () => {
+  it('validates openPersonLink strictly against authoritative DataSource URLs', async () => {
+    const ds = {
+      id: 'test',
+      label: 'Test',
+      nativeFormat: 'gedcom',
+      isEager: true,
+      getPersonUrl: (id: string) =>
+        id === 'I1' ? 'https://www.wikitree.com/wiki/Windsor-1' : null,
+      getPersonWebLinks: (id: string) =>
+        id === 'I1' ? ['https://example.org/profile/1'] : ['https://example.org/other'],
+    } as unknown as DataSource;
+
+    const opener = vi.fn(() => ({ closed: false }));
+    expect(
+      await validateAndOpenPersonLink(ds, 'I1', 'https://www.wikitree.com/wiki/Windsor-1', opener),
+    ).toMatchObject({ opened: true });
+
+    // javascript: URL rejected
+    expect(await validateAndOpenPersonLink(ds, 'I1', 'javascript:alert(1)', opener)).toEqual({
+      opened: false,
+      reason: 'rejected',
+    });
+    // Arbitrary URL rejected
+    expect(await validateAndOpenPersonLink(ds, 'I1', 'https://evil.example/', opener)).toEqual({
+      opened: false,
+      reason: 'rejected',
+    });
+    // URL belonging to ANOTHER person rejected
+    expect(await validateAndOpenPersonLink(ds, 'I1', 'https://example.org/other', opener)).toEqual({
+      opened: false,
+      reason: 'rejected',
+    });
+    // Popup blocked reported cleanly
+    expect(
+      await validateAndOpenPersonLink(ds, 'I1', 'https://example.org/profile/1', () => null),
+    ).toMatchObject({ opened: false, reason: 'popup_blocked' });
+  });
+
+  it('evicts MediaProxy cache entries when exceeding maxBytes', async () => {
+    const proxy = new MediaProxy({ maxBytes: 2500 });
+    const getMedia = vi.fn(async (id: string) => ({
+      mimeType: 'image/png',
+      data: new Uint8Array(1000).fill(id.charCodeAt(0)).buffer,
+    }));
+    const ds = { id: 'ds1', getMedia } as unknown as DataSource;
+
+    await proxy.resolve(ds, { mediaId: 'A' });
+    await proxy.resolve(ds, { mediaId: 'B' });
+    expect(proxy.entryCount).toBe(2);
+    // Cache hit for A refreshes it; adding C evicts B
+    await proxy.resolve(ds, { mediaId: 'A' });
+    await proxy.resolve(ds, { mediaId: 'C' });
+    expect(proxy.entryCount).toBe(2);
+    expect(proxy.cachedBytes).toBe(2000);
+    expect(getMedia).toHaveBeenCalledTimes(3);
+  });
+
+  it('folds Polish diacritics (ł, ą, ę, ć, ś, ź, ż, ń, ó) in hybrid search', () => {
+    expect(foldDiacritics('Łukasz Żółć-Świerczyński')).toBe('lukasz zolc-swierczynski');
+    const search = new HybridPersonSearch();
+    search.upsert([
+      { id: 'I1', name: 'Łukasz Żółć', birthYear: 1892, source: 'local' },
+      { id: 'I2', name: 'Anna Kowalska', birthYear: 1920, source: 'local' },
+    ]);
+    expect(search.searchLocal('lukasz zolc')[0]?.id).toBe('I1');
+    expect(search.searchLocal('1892')[0]?.id).toBe('I1');
+    expect(search.searchLocal('I2')[0]?.id).toBe('I2');
+  });
+
+  it('normalizes QueryCache keys and runs RateLimiter tasks', async () => {
+    expect(QueryCache.normalizeKey('getPeople', { b: 2, a: 1 })).toBe(
+      QueryCache.normalizeKey('getPeople', { a: 1, b: 2 }),
+    );
+    const limiter = new RateLimiter({ maxConcurrent: 2, maxPerInterval: 10, intervalMs: 100 });
+    const results = await Promise.all([1, 2, 3].map((n) => limiter.schedule(async () => n * 2)));
+    expect(results).toEqual([2, 4, 6]);
+    limiter.dispose();
+  });
+});

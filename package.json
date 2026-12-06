@@ -1,0 +1,41 @@
+{
+  "name": "oaks-monorepo",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PeWu/oaks.git"
+  },
+  "scripts": {
+    "build": "pnpm --filter @oaksjs/plugin build && pnpm --filter @oaksjs/shell build && pnpm --filter @oaksjs/datasource build && pnpm --filter @oaksjs/devtools build",
+    "build:fixtures": "node scripts/build-fixtures.mjs",
+    "build:examples": "pnpm --filter minimal-plugin build && pnpm --filter minimal-react-plugin build && pnpm --filter minimal-shell build",
+    "dev:examples": "pnpm build && pnpm --filter minimal-plugin build && pnpm --filter minimal-react-plugin build && pnpm --filter minimal-shell dev",
+    "test": "vitest run",
+    "test:e2e": "pnpm build:fixtures && playwright test",
+    "typecheck": "pnpm --filter @oaksjs/plugin typecheck && pnpm --filter @oaksjs/shell typecheck && pnpm --filter @oaksjs/datasource typecheck && pnpm --filter @oaksjs/devtools typecheck",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
+    "release": "pnpm build && changeset publish",
+    "bench": "tsx tests/benchmarks.ts"
+  },
+  "devDependencies": {
+    "@changesets/cli": "^2.29.4",
+    "@oaksjs/datasource": "^0.1.0",
+    "@oaksjs/devtools": "^0.1.0",
+    "@oaksjs/plugin": "^0.1.0",
+    "@oaksjs/shell": "^0.1.0",
+    "@playwright/test": "1.58.2",
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.25.4",
+    "fake-indexeddb": "^6.0.0",
+    "playwright": "1.58.2",
+    "prettier": "^3.5.3",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

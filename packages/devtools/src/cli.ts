@@ -1,0 +1,300 @@
+#!/usr/bin/env node
+/**
+ * `oaks` CLI — provided by @oaksjs/devtools.
+ *
+ * Subcommands:
+ *   oaks dev       Launch the local OAKS Dev Shell with MessagePort inspector & in-memory auto-rebuild
+ *   oaks pack      Bundle a plugin into a single IIFE, stamp SHA-256, and validate manifest.json
+ *   oaks validate  Validate manifest.json, bundle SHA-256, and 3 MB registry size budget
+ */
+import {
+  packPlugin,
+  validateBundleManifest,
+  type JsxMode,
+  type LegalCommentsMode,
+  type SourcemapMode,
+} from './pack.js';
+import { startDevServer } from './server.js';
+
+const BOOLEAN_FLAGS = new Set([
+  'help',
+  'update-manifest',
+  'print-registry',
+  'hash-only',
+  'allow-local-http',
+  'no-watch',
+  'watch',
+]);
+
+const ALLOWED_FLAGS_BY_CMD: Record<string, ReadonlySet<string>> = {
+  dev: new Set([
+    'help',
+    'dir',
+    'manifest',
+    'entry',
+    'out',
+    'dev-url',
+    'port',
+    'host',
+    'no-watch',
+    'watch',
+    'minify',
+    'legal-comments',
+    'jsx',
+    'sourcemap',
+    'allow-local-http',
+  ]),
+  pack: new Set([
+    'help',
+    'entry',
+    'out',
+    'manifest',
+    'update-manifest',
+    'print-registry',
+    'minify',
+    'legal-comments',
+    'jsx',
+    'sourcemap',
+    'hash-only',
+    'allow-local-http',
+  ]),
+  validate: new Set(['help', 'manifest', 'bundle', 'allow-local-http']),
+};
+
+function parseFlags(argv: string[]): Record<string, string | boolean> {
+  const flags: Record<string, string | boolean> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!;
+    if (token === '-h') {
+      flags.help = true;
+      continue;
+    }
+    if (!token.startsWith('--')) continue;
+    const eqIdx = token.indexOf('=');
+    if (eqIdx !== -1) {
+      const key = token.slice(2, eqIdx);
+      const val = token.slice(eqIdx + 1);
+      flags[key] = val;
+      continue;
+    }
+    const key = token.slice(2);
+    if (BOOLEAN_FLAGS.has(key)) {
+      flags[key] = true;
+      continue;
+    }
+    const next = argv[i + 1];
+    if (!next || next.startsWith('--') || next === '-h') {
+      flags[key] = true;
+    } else {
+      flags[key] = next;
+      i++;
+    }
+  }
+  return flags;
+}
+
+function strFlag(flags: Record<string, string | boolean>, key: string): string | undefined {
+  const val = flags[key];
+  return typeof val === 'string' ? val : undefined;
+}
+
+function boolFlag(
+  flags: Record<string, string | boolean>,
+  key: string,
+  defaultValue = false,
+): boolean {
+  const val = flags[key];
+  if (val === undefined) return defaultValue;
+  if (typeof val === 'boolean') return val;
+  const lower = val.trim().toLowerCase();
+  if (lower === 'false' || lower === '0' || lower === 'no') return false;
+  if (lower === 'true' || lower === '1' || lower === 'yes') return true;
+  throw new Error(`Invalid boolean value for --${key}: "${val}"`);
+}
+
+function parseSourcemapFlag(flags: Record<string, string | boolean>): SourcemapMode | undefined {
+  const raw = flags.sourcemap;
+  if (raw === undefined || raw === false) return undefined;
+  if (raw === true) return 'inline';
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'false' || lower === '0') return false;
+  if (lower === 'true' || lower === '1') return 'inline';
+  return raw as SourcemapMode;
+}
+
+function warnUnknownFlags(cmd: string, flags: Record<string, string | boolean>): void {
+  const allowed = ALLOWED_FLAGS_BY_CMD[cmd];
+  if (!allowed) return;
+  for (const key of Object.keys(flags)) {
+    if (!allowed.has(key)) {
+      console.warn(`[oaks ${cmd}] WARN: Unknown flag --${key}`);
+    }
+  }
+}
+
+function printHelp(): void {
+  console.log(`OAKS v1 Developer Tools (@oaksjs/devtools)
+
+Usage:
+  oaks dev [options]        Start local Dev Shell (MessagePort inspector + sandbox/HMR toggle)
+  oaks pack [options]       Bundle plugin into single IIFE, stamp SHA-256 & validate manifest
+  oaks validate [options]   Validate manifest.json & bundle SHA-256 without rebuilding
+
+Options for \`oaks dev\`:
+  --dir <path>              Plugin directory (default: .)
+  --manifest <path>         Manifest path relative to --dir (default: manifest.json)
+  --entry <path>            Entry file to watch & rebuild in memory (auto-detected from src/index.*)
+  --out <path>              Output bundle path to ignore during watch (default: dist/plugin.js)
+  --dev-url <url>           Connect directly to a Vite HMR server (e.g. http://localhost:5174)
+  --port <number>           Dev Shell port 0-65535 (default: 4173)
+  --host <addr>             Bind address (default: 127.0.0.1)
+  --no-watch                Disable auto-rebuilding on file changes
+  --minify <true|false>     Minify watch builds (default: false)
+  --legal-comments <mode>   eof | inline | none (default: eof)
+  --jsx <mode>              JSX transform mode: automatic | transform | preserve
+  --sourcemap [mode]        inline | false (default: inline)
+  --allow-local-http        Allow http://localhost in manifest.networkAccess
+
+Options for \`oaks pack\`:
+  --entry <path>            Plugin entry file (auto-detected from src/index.* if omitted)
+  --out <path>              Output bundle path (default: manifest.bundleUrl or dist/plugin.js)
+  --manifest <path>         Manifest path (default: manifest.json)
+  --update-manifest         Stamp computed SHA-256 into manifest.json (atomically after validation)
+  --print-registry          Print validated manifest JSON to stdout
+  --minify <true|false>     Minify output bundle (default: true)
+  --legal-comments <mode>   eof | inline | linked | none | external (default: eof)
+  --jsx <mode>              automatic | transform | preserve
+  --sourcemap [mode]        inline | linked | external | both
+  --hash-only               Skip bundling; only hash & validate existing --out
+  --allow-local-http        Allow http://localhost in manifest.networkAccess
+
+Options for \`oaks validate\`:
+  --manifest <path>         Manifest path (default: manifest.json)
+  --bundle <path>           Override local bundle path
+  --allow-local-http        Allow http://localhost in manifest.networkAccess
+`);
+}
+
+async function main(): Promise<void> {
+  const [, , cmd, ...rest] = process.argv;
+  if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') {
+    printHelp();
+    return;
+  }
+
+  const flags = parseFlags(rest);
+  if (flags.help) {
+    printHelp();
+    return;
+  }
+
+  if (cmd === 'pack') {
+    warnUnknownFlags('pack', flags);
+    const res = await packPlugin({
+      entry: strFlag(flags, 'entry'),
+      out: strFlag(flags, 'out'),
+      manifest: strFlag(flags, 'manifest'),
+      updateManifest: boolFlag(flags, 'update-manifest', false),
+      minify: boolFlag(flags, 'minify', true),
+      legalComments: strFlag(flags, 'legal-comments') as LegalCommentsMode | undefined,
+      jsx: strFlag(flags, 'jsx') as JsxMode | undefined,
+      sourcemap: parseSourcemapFlag(flags),
+      hashOnly: boolFlag(flags, 'hash-only', false),
+      allowLocalHttp: boolFlag(flags, 'allow-local-http', false),
+    });
+
+    for (const w of res.warnings) {
+      console.warn(`[oaks pack] WARN: ${w}`);
+    }
+    if (res.manifest) {
+      console.log(`[oaks pack] OK ${res.manifest.id}: ${res.bytes} bytes, sha256=${res.sha256}`);
+      if (boolFlag(flags, 'print-registry', false)) {
+        console.log(JSON.stringify(res.manifest, null, 2));
+      }
+    } else {
+      console.log(`[oaks pack] Bundled ${res.outPath}: ${res.bytes} bytes, sha256=${res.sha256}`);
+    }
+    return;
+  }
+
+  if (cmd === 'validate') {
+    warnUnknownFlags('validate', flags);
+    const res = await validateBundleManifest({
+      manifest: strFlag(flags, 'manifest'),
+      bundle: strFlag(flags, 'bundle'),
+      allowLocalHttp: boolFlag(flags, 'allow-local-http', false),
+    });
+    for (const w of res.warnings) {
+      console.warn(`[oaks validate] WARN: ${w}`);
+    }
+    console.log(
+      `[oaks validate] OK ${res.manifest?.id ?? res.outPath}: ${res.bytes} bytes, sha256=${res.sha256}`,
+    );
+    return;
+  }
+
+  if (cmd === 'dev') {
+    warnUnknownFlags('dev', flags);
+    const portStr = strFlag(flags, 'port');
+    let port = 4173;
+    if (portStr !== undefined) {
+      if (!/^\d+$/.test(portStr.trim())) {
+        throw new Error(`Invalid --port value: "${portStr}" (expected integer 0-65535)`);
+      }
+      port = Number(portStr.trim());
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        throw new Error(`Invalid --port value: ${portStr} (expected integer 0-65535)`);
+      }
+    }
+    const host = strFlag(flags, 'host') ?? '127.0.0.1';
+    const watch = boolFlag(flags, 'no-watch', false) ? false : boolFlag(flags, 'watch', true);
+
+    const handle = await startDevServer({
+      pluginDir: strFlag(flags, 'dir'),
+      manifest: strFlag(flags, 'manifest'),
+      entry: strFlag(flags, 'entry'),
+      out: strFlag(flags, 'out'),
+      devUrl: strFlag(flags, 'dev-url'),
+      host,
+      port,
+      watch,
+      minify: boolFlag(flags, 'minify', false),
+      legalComments: strFlag(flags, 'legal-comments') as LegalCommentsMode | undefined,
+      jsx: strFlag(flags, 'jsx') as JsxMode | undefined,
+      sourcemap: parseSourcemapFlag(flags),
+      allowLocalHttp: boolFlag(flags, 'allow-local-http', false),
+    });
+
+    console.log(`\n  OAKS Dev Shell running at ${handle.url}`);
+    const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+    if (isLoopback) {
+      console.log(
+        '  DEV ONLY — bound to loopback; in-memory watch builds do not modify manifest.json on disk.\n',
+      );
+    } else {
+      console.warn(
+        `  WARN: Bound to non-loopback interface "${host}". Only expose the Dev Shell on trusted networks.\n`,
+      );
+    }
+
+    let shuttingDown = false;
+    const shutdown = async () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      await handle.close();
+      process.exit(0);
+    };
+    process.on('SIGINT', () => void shutdown());
+    process.on('SIGTERM', () => void shutdown());
+    return;
+  }
+
+  console.error(`Unknown command: ${cmd}\n`);
+  printHelp();
+  process.exit(1);
+}
+
+main().catch((err) => {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});

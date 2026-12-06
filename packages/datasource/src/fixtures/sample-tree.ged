@@ -1,0 +1,62 @@
+0 HEAD
+1 SOUR OAKS_TEST
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Łukasz /Kowalski/
+1 SEX M
+1 BIRT
+2 DATE 14 MAY 1950
+2 PLAC Kraków, Polska
+1 FAMC @F1@
+1 FAMS @F3@
+1 WWW https://example.org/lukasz
+1 OBJE @O1@
+0 @I2@ INDI
+1 NAME Piotr /Kowalski/
+1 SEX M
+1 BIRT
+2 DATE 1920
+1 FAMC @F2@
+1 FAMS @F1@
+0 @I3@ INDI
+1 NAME Anna /Nowak/
+1 SEX F
+1 FAMS @F1@
+0 @I4@ INDI
+1 NAME Jan /Kowalski/
+1 SEX M
+1 FAMS @F2@
+0 @I5@ INDI
+1 NAME Maria /Wiśniewska/
+1 SEX F
+1 FAMS @F2@
+0 @I6@ INDI
+1 NAME Katarzyna /Kowalska/
+1 SEX F
+1 FAMC @F1@
+0 @I7@ INDI
+1 NAME Ewa /Zielińska/
+1 SEX F
+1 FAMS @F3@
+0 @I8@ INDI
+1 NAME Marek /Kowalski/
+1 SEX M
+1 FAMC @F3@
+0 @F1@ FAM
+1 HUSB @I2@
+1 WIFE @I3@
+1 CHIL @I1@
+1 CHIL @I6@
+0 @F2@ FAM
+1 HUSB @I4@
+1 WIFE @I5@
+1 CHIL @I2@
+0 @F3@ FAM
+1 HUSB @I1@
+1 WIFE @I7@
+1 CHIL @I8@
+0 @O1@ OBJE
+1 FILE media/lukasz.png
+2 FORM png
+1 TITL Portrait of Łukasz
+0 TRLR

@@ -1,0 +1,219 @@
+import { describe, expect, it } from 'vitest';
+import { isValidNetworkOrigin, validatePluginManifest } from './manifest-validator.js';
+import { createPlugin } from './client.js';
+import type { InitPayload, PluginToShellMessage, ShellToPluginMessage } from './types.js';
+
+const validManifest = {
+  id: 'example-tree-plugin',
+  title: 'Example Tree Chart',
+  description: 'Classic interactive family tree visualization.',
+  author: 'Example Team',
+  repositoryUrl: 'https://github.com/example/tree-plugin',
+  protocolVersion: '1',
+  bundleUrl: 'https://cdn.jsdelivr.net/gh/example/tree-plugin@abc123/dist/plugin.js',
+  sha256: 'a'.repeat(64),
+  networkAccess: [],
+  supportedFormats: ['simple', 'gedcom'],
+  capabilities: {
+    queries: ['getAncestors', 'getDescendants', 'getAll'],
+    requiresCompleteDataset: false,
+  },
+};
+
+describe('manifest validation', () => {
+  it('accepts a valid offline manifest', () => {
+    const res = validatePluginManifest(validManifest);
+    expect(res.valid).toBe(true);
+    expect(res.errors).toEqual([]);
+    expect(res.manifest?.id).toBe('example-tree-plugin');
+  });
+
+  it('accepts strict https networkAccess origins', () => {
+    expect(isValidNetworkOrigin('https://tile.openstreetmap.org')).toBe(true);
+    expect(isValidNetworkOrigin('https://maps.example.com:8443')).toBe(true);
+    const res = validatePluginManifest({
+      ...validManifest,
+      networkAccess: ['https://tile.openstreetmap.org'],
+    });
+    expect(res.valid).toBe(true);
+  });
+
+  it('rejects wildcards, http, paths, and queries in networkAccess', () => {
+    for (const bad of [
+      'https://*.example.com',
+      'http://example.com',
+      'https://example.com/tiles',
+      'https://example.com/',
+      'https://example.com?x=1',
+      '*',
+    ]) {
+      expect(isValidNetworkOrigin(bad)).toBe(false);
+      const res = validatePluginManifest({
+        ...validManifest,
+        networkAccess: [bad],
+      });
+      expect(res.valid).toBe(false);
+    }
+  });
+
+  it('rejects invalid sha256, unknown protocolVersion, or unknown fields', () => {
+    expect(validatePluginManifest({ ...validManifest, sha256: 'short' }).valid).toBe(false);
+    expect(validatePluginManifest({ ...validManifest, protocolVersion: '2' }).valid).toBe(false);
+    expect(validatePluginManifest({ ...validManifest, extra: true }).valid).toBe(false);
+  });
+
+  it('accepts optional README metadata (version, releaseDate, license, readme, screenshots, changelog)', () => {
+    const res = validatePluginManifest({
+      ...validManifest,
+      version: '4.2.0',
+      releaseDate: '2026-11-26',
+      license: 'Apache-2.0',
+      homepageUrl: 'https://example.org/tree-plugin/',
+      readme:
+        'Interactive **Example** family tree visualization.\n\n- Supports hourglass and ancestor views.',
+      screenshots: [
+        { url: 'https://example.com/shot.png', caption: 'Hourglass view' },
+        { url: './screenshots/vertical.svg', caption: 'Vertical view' },
+        { url: 'data:image/svg+xml;utf8,%3Csvg%2F%3E' },
+      ],
+      changelog: [
+        {
+          version: '4.2.0',
+          date: '2026-11-26',
+          changes: ['Simplified orientation toggle', 'Added neighborhood portrait loading'],
+        },
+      ],
+    });
+    expect(res.valid).toBe(true);
+    expect(res.errors).toEqual([]);
+  });
+
+  it('rejects unsafe screenshot URLs and malformed releaseDate or changelog entries', () => {
+    expect(
+      validatePluginManifest({
+        ...validManifest,
+        screenshots: [{ url: 'javascript:alert(1)' }],
+      }).valid,
+    ).toBe(false);
+    expect(
+      validatePluginManifest({
+        ...validManifest,
+        releaseDate: 'Nov 26, 2026',
+      }).valid,
+    ).toBe(false);
+    expect(
+      validatePluginManifest({
+        ...validManifest,
+        homepageUrl: 'http://insecure.example.com',
+      }).valid,
+    ).toBe(false);
+    expect(
+      validatePluginManifest({
+        ...validManifest,
+        changelog: [{ version: '1.0.0', changes: [] }],
+      }).valid,
+    ).toBe(false);
+  });
+});
+
+describe('@oaksjs/plugin runtime client', () => {
+  it('completes booted -> init -> ready handshake and RPC queries with cancellation', async () => {
+    const channel = new MessageChannel();
+    const receivedFromPlugin: PluginToShellMessage[] = [];
+    let resolvedQuery = false;
+
+    channel.port1.onmessage = (ev: MessageEvent<PluginToShellMessage>) => {
+      const msg = ev.data;
+      receivedFromPlugin.push(msg);
+      if (msg.kind === 'notification' && msg.method === 'booted') {
+        const init: InitPayload = {
+          protocolVersion: '1',
+          paneId: 'pane-1',
+          activeFormat: 'simple',
+          locale: 'en',
+          theme: 'light',
+          rootPersonId: 'I1',
+          selectedPersonId: 'I1',
+          settings: { showDates: true },
+          pluginState: null,
+          sourceInfo: {
+            id: 'demo',
+            label: 'Demo Tree',
+            nativeFormat: 'gedcom',
+            isEager: true,
+          },
+        };
+        channel.port1.postMessage({
+          kind: 'notification',
+          method: 'init',
+          params: init,
+        } satisfies ShellToPluginMessage);
+      } else if (msg.kind === 'request' && msg.method === 'getAncestors') {
+        if (msg.params.generations === 1) {
+          channel.port1.postMessage({
+            kind: 'response',
+            requestId: msg.requestId,
+            payload: {
+              ok: true,
+              result: {
+                format: 'simple',
+                complete: false,
+                data: { individuals: [], families: [] },
+              },
+            },
+          } satisfies ShellToPluginMessage);
+        }
+      }
+    };
+    channel.port1.start();
+
+    let readyDone: (() => void) | undefined;
+    const readyPromise = new Promise<void>((r) => {
+      readyDone = r;
+    });
+
+    const handle = createPlugin<'simple'>(
+      {
+        async onInit(_init, ctx) {
+          const res = await ctx.getAncestors({ personId: 'I1', generations: 1 });
+          expect(res.format).toBe('simple');
+          resolvedQuery = true;
+
+          // Test AbortSignal cancellation
+          const ac = new AbortController();
+          const cancelledPromise = ctx.getAncestors(
+            { personId: 'I1', generations: 99 },
+            { signal: ac.signal },
+          );
+          ac.abort();
+          await expect(cancelledPromise).rejects.toMatchObject({ code: 'CANCELLED' });
+
+          readyDone?.();
+          return {
+            settingsSchema: { sections: [] },
+            supportedExports: ['svg'],
+          };
+        },
+      },
+      { port: channel.port2 },
+    );
+
+    await readyPromise;
+    // Allow ready notification to flush
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(resolvedQuery).toBe(true);
+    expect(receivedFromPlugin.some((m) => m.kind === 'notification' && m.method === 'booted')).toBe(
+      true,
+    );
+    expect(receivedFromPlugin.some((m) => m.kind === 'notification' && m.method === 'ready')).toBe(
+      true,
+    );
+    expect(
+      receivedFromPlugin.some((m) => m.kind === 'notification' && m.method === 'cancelRequest'),
+    ).toBe(true);
+
+    handle.destroy();
+    channel.port1.close();
+  });
+});

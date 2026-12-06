@@ -1,0 +1,188 @@
+0 HEAD
+1 SOUR OAKS_DEVTOOLS
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Łukasz /Kowalski/
+2 GIVN Łukasz
+2 SURN Kowalski
+1 SEX M
+1 OCCU Software Architect
+1 BIRT
+2 DATE 14 MAY 1986
+2 PLAC Kraków, Polska
+3 MAP
+4 LATI N50.0647
+4 LONG E19.9450
+2 SOUR @S1@
+3 PAGE Entry 112
+1 FAMC @F1@
+1 FAMS @F2@
+1 WWW https://example.org/family/lukasz
+1 NOTE Born in Kraków; enjoys genealogy and open-source software.
+1 OBJE @O1@
+0 @I2@ INDI
+1 NAME Maja /Nowak/
+1 SEX F
+1 OCCU Botanist
+1 BIRT
+2 DATE 22 SEP 1988
+2 PLAC Gdańsk, Polska
+3 MAP
+4 LATI N54.3520
+4 LONG E18.6466
+1 FAMS @F2@
+1 OBJE @O2@
+0 @I3@ INDI
+1 NAME Zofia /Kowalska/
+1 SEX F
+1 BIRT
+2 DATE 3 MAR 2016
+2 PLAC Warszawa, Polska
+3 MAP
+4 LATI N52.2297
+4 LONG E21.0122
+1 FAMC @F2@
+0 @I4@ INDI
+1 NAME Leon /Kowalski/
+1 SEX M
+1 BIRT
+2 DATE 19 NOV 2019
+2 PLAC Warszawa, Polska
+1 FAMC @F2@
+0 @I5@ INDI
+1 NAME Piotr /Kowalski/
+1 SEX M
+1 OCCU Civil Engineer
+1 BIRT
+2 DATE 10 JAN 1956
+2 PLAC Kraków, Polska
+3 MAP
+4 LATI N50.0647
+4 LONG E19.9450
+1 FAMC @F3@
+1 FAMS @F1@
+1 OBJE @O3@
+0 @I6@ INDI
+1 NAME Anna /Zielińska/
+1 SEX F
+1 OCCU Violinist
+1 BIRT
+2 DATE 8 AUG 1958
+2 PLAC Lwów
+1 FAMC @F4@
+1 FAMS @F1@
+0 @I7@ INDI
+1 NAME Karolina /Kowalska/
+1 SEX F
+1 BIRT
+2 DATE 29 APR 1989
+2 PLAC Kraków, Polska
+1 FAMC @F1@
+0 @I8@ INDI
+1 NAME Jan /Kowalski/
+1 SEX M
+1 TITL Dr.
+1 OCCU Historian
+1 BIRT
+2 DATE ABT 1924
+2 PLAC Poznań, Polska
+3 MAP
+4 LATI N52.4064
+4 LONG E16.9252
+1 DEAT
+2 DATE 4 DEC 1998
+2 PLAC Kraków, Polska
+1 FAMC @F5@
+1 FAMS @F3@
+1 SOUR @S1@
+0 @I9@ INDI
+1 NAME Helena /Wiśniewska/
+1 SEX F
+1 BIRT
+2 DATE BET 1925 AND 1927
+2 PLAC Toruń, Polska
+1 DEAT
+2 DATE 18 FEB 2005
+2 PLAC Kraków, Polska
+1 FAMS @F3@
+0 @I10@ INDI
+1 NAME Stanisław /Zieliński/
+1 SEX M
+1 BIRT
+2 DATE 12 JUN 1928
+2 PLAC Tarnów, Polska
+1 DEAT
+2 DATE 9 OCT 1992
+1 FAMS @F4@
+0 @I11@ INDI
+1 NAME Maria /Dąbrowska/
+1 SEX F
+1 BIRT
+2 DATE BEF 1932
+2 PLAC Rzeszów, Polska
+1 DEAT
+2 DATE 2011
+1 FAMS @F4@
+0 @I12@ INDI
+1 NAME Franciszek /Kowalski/
+1 SEX M
+1 BIRT
+2 DATE ABT 1894
+2 PLAC Gniezno, Polska
+1 DEAT
+2 DATE 1961
+1 FAMS @F5@
+0 @I13@ INDI
+1 NAME Katarzyna /Mazur/
+1 SEX F
+1 BIRT
+2 DATE 1898
+1 DEAT
+2 DATE 1974
+1 FAMS @F5@
+0 @F1@ FAM
+1 HUSB @I5@
+1 WIFE @I6@
+1 CHIL @I1@
+1 CHIL @I7@
+1 MARR
+2 DATE 16 JUN 1984
+2 PLAC Kraków, Polska
+0 @F2@ FAM
+1 HUSB @I1@
+1 WIFE @I2@
+1 CHIL @I3@
+1 CHIL @I4@
+1 MARR
+2 DATE 7 JUL 2012
+2 PLAC Gdańsk, Polska
+0 @F3@ FAM
+1 HUSB @I8@
+1 WIFE @I9@
+1 CHIL @I5@
+1 MARR
+2 DATE 1952
+0 @F4@ FAM
+1 HUSB @I10@
+1 WIFE @I11@
+1 CHIL @I6@
+0 @F5@ FAM
+1 HUSB @I12@
+1 WIFE @I13@
+1 CHIL @I8@
+0 @S1@ SOUR
+1 TITL Kraków Civil Registry Archives
+1 AUTH Urząd Stanu Cywilnego
+0 @O1@ OBJE
+1 FILE media/lukasz.svg
+2 FORM svg
+1 TITL Łukasz portrait
+0 @O2@ OBJE
+1 FILE media/maja.svg
+2 FORM svg
+1 TITL Maja portrait
+0 @O3@ OBJE
+1 FILE media/piotr.svg
+2 FORM svg
+1 TITL Piotr portrait
+0 TRLR

@@ -1,0 +1,55 @@
+{
+  "name": "@oaksjs/shell",
+  "version": "0.1.0",
+  "description": "OAKS v1 host runtime: srcdoc/CSP sandbox, SHA-256 verifier, MessageChannel host, converters, media/export/link mediators, and hybrid search",
+  "type": "module",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/PeWu/oaks#readme",
+  "bugs": {
+    "url": "https://github.com/PeWu/oaks/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PeWu/oaks.git",
+    "directory": "packages/shell"
+  },
+  "keywords": [
+    "oaks",
+    "genealogy",
+    "family-tree",
+    "gedcom",
+    "wikitree",
+    "sandbox",
+    "iframe",
+    "csp"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.test.*"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@oaksjs/plugin": "^0.1.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

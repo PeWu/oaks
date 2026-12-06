@@ -1,0 +1,21 @@
+{
+  "id": "minimal-react-plugin",
+  "title": "Minimal React Starter",
+  "description": "Minimal OAKS v1 starter plugin built with React, showing a person's name with clickable links to parents and children.",
+  "author": "OAKS Contributors",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "protocolVersion": "1",
+  "bundleUrl": "./dist/plugin.js",
+  "sha256": "8359bc1639d2c9fd0ed43bb65eddbd86da632d3b824a7d1c1cc1f82cc1a16127",
+  "networkAccess": [],
+  "supportedFormats": [
+    "simple"
+  ],
+  "capabilities": {
+    "queries": [
+      "getPeople"
+    ],
+    "requiresCompleteDataset": false
+  }
+}

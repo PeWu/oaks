@@ -1,0 +1,459 @@
+import {
+  OAKS_PROTOCOL_VERSION,
+  type DataFormat,
+  type ExportFormat,
+  type ExportOptions,
+  type ExportResult,
+  type FormatPayload,
+  type GetAncestorsParams,
+  type GetDescendantsParams,
+  type GetMediaParams,
+  type GetPeopleParams,
+  type InitPayload,
+  type MediaResponse,
+  type OaksBootstrapMessage,
+  type OpenPersonLinkResult,
+  type PluginState,
+  type PluginToShellMessage,
+  type PluginToShellNotification,
+  type ProtocolError,
+  type ReadyPayload,
+  type RpcResult,
+  type SettingsSchema,
+  type SettingsValues,
+  type ShellToPluginMessage,
+  type SubgraphResponse,
+  type ThemeMode,
+} from './types.js';
+
+/** Error thrown by plugin RPC calls when the shell responds with a `ProtocolError`. */
+export class OaksProtocolError extends Error {
+  readonly code: ProtocolError['code'];
+  readonly retryable: boolean;
+
+  constructor(err: ProtocolError) {
+    super(err.message);
+    this.name = 'OaksProtocolError';
+    this.code = err.code;
+    this.retryable = Boolean(err.retryable);
+  }
+}
+
+/** Optional per-call controls (such as cancellation) for plugin RPC queries. */
+export interface QueryCallOptions {
+  signal?: AbortSignal;
+}
+
+/** Runtime API passed to plugin callbacks for querying data, loading media, and notifying the shell. */
+export interface OaksPluginContext<F extends DataFormat = DataFormat> {
+  readonly init: InitPayload;
+  getPeople(
+    params: GetPeopleParams,
+    options?: QueryCallOptions,
+  ): Promise<SubgraphResponse<FormatPayload<F>>>;
+  getAncestors(
+    params: GetAncestorsParams,
+    options?: QueryCallOptions,
+  ): Promise<SubgraphResponse<FormatPayload<F>>>;
+  getDescendants(
+    params: GetDescendantsParams,
+    options?: QueryCallOptions,
+  ): Promise<SubgraphResponse<FormatPayload<F>>>;
+  getAll(options?: QueryCallOptions): Promise<SubgraphResponse<FormatPayload<F>>>;
+  getMedia(params: GetMediaParams, options?: QueryCallOptions): Promise<MediaResponse>;
+  /**
+   * Fetches media bytes through the shell, wraps them in a local `blob:` URL,
+   * and tracks the URL for automatic `URL.revokeObjectURL` cleanup on destroy.
+   */
+  getMediaObjectUrl(
+    mediaId: string,
+    options?: { maxWidth?: number; maxHeight?: number; signal?: AbortSignal },
+  ): Promise<string>;
+  revokeMediaObjectUrl(url: string): void;
+  openPersonLink(personId: string, url: string): Promise<OpenPersonLinkResult>;
+  selectPerson(personId: string | null): void;
+  setRootPerson(personId: string): void;
+  setPluginState(state: PluginState): void;
+  setSettingsSchema(schema: SettingsSchema): void;
+  reportFatalError(message: string, stack?: string): void;
+}
+
+/** Lifecycle and event callbacks registered by a plugin via `createPlugin`. */
+export interface OaksPluginCallbacks<F extends DataFormat = DataFormat> {
+  /** Return initial localized settingsSchema & supportedExports (can be async). */
+  onInit: (init: InitPayload, ctx: OaksPluginContext<F>) => ReadyPayload | Promise<ReadyPayload>;
+  onRootPersonChange?: (personId: string | null, ctx: OaksPluginContext<F>) => void | Promise<void>;
+  onSelectedPersonChange?: (
+    personId: string | null,
+    ctx: OaksPluginContext<F>,
+  ) => void | Promise<void>;
+  onSettingsChange?: (settings: SettingsValues, ctx: OaksPluginContext<F>) => void | Promise<void>;
+  onLocaleChange?: (locale: string, ctx: OaksPluginContext<F>) => void | Promise<void>;
+  onThemeChange?: (theme: ThemeMode, ctx: OaksPluginContext<F>) => void | Promise<void>;
+  onExport?: (
+    format: ExportFormat,
+    options: ExportOptions | undefined,
+    ctx: OaksPluginContext<F>,
+  ) => ExportResult | Promise<ExportResult>;
+  onDestroy?: () => void;
+}
+
+/** Handle returned by `createPlugin` to tear down the plugin session and release tracked resources. */
+export interface OaksPluginHandle {
+  destroy(): void;
+}
+
+interface PendingRpc {
+  resolve: (value: unknown) => void;
+  reject: (err: unknown) => void;
+  cleanupAbort?: () => void;
+}
+
+declare global {
+  interface Window {
+    __OAKS_PORT__?: MessagePort;
+    __OAKS_PORT_CALLBACKS__?: Array<(port: MessagePort) => void>;
+  }
+}
+
+const trackedMediaBlobs = new Map<string, Blob>();
+
+/**
+ * Looks up the original `Blob` for an active `blob:` URL created by
+ * `ctx.getMediaObjectUrl()`. Used by `@oaksjs/plugin/helpers` to inline portraits
+ * into standalone SVG/PNG exports without calling `fetch('blob:...')` (which is
+ * blocked by OAKS's zero-egress `default-src 'none'` CSP).
+ */
+export function getTrackedMediaBlob(url: string): Blob | undefined {
+  return trackedMediaBlobs.get(url);
+}
+
+/**
+ * Bootstraps an OAKS v1 plugin inside either:
+ * 1. Host-sandboxed `srcdoc` iframe (receives `MessagePort` via shell bootstrap hook), or
+ * 2. Developer Mode `http://localhost:<port>` iframe (receives `MessagePort` directly via `window` message event).
+ */
+export function createPlugin<F extends DataFormat = DataFormat>(
+  callbacks: OaksPluginCallbacks<F>,
+  options?: { port?: MessagePort },
+): OaksPluginHandle {
+  let port: MessagePort | null = null;
+  let destroyed = false;
+  let seq = 0;
+  let currentInit: InitPayload | null = null;
+  const pending = new Map<string, PendingRpc>();
+  const trackedObjectUrls = new Set<string>();
+  let windowMessageListener: ((ev: MessageEvent) => void) | null = null;
+
+  const post = (msg: PluginToShellMessage, transfer?: Transferable[]) => {
+    if (!port || destroyed) return;
+    if (transfer && transfer.length > 0) {
+      port.postMessage(msg, transfer);
+    } else {
+      port.postMessage(msg);
+    }
+  };
+
+  const notify = (msg: PluginToShellNotification) => post(msg);
+
+  const sendRequest = <T>(
+    method:
+      'getPeople' | 'getAncestors' | 'getDescendants' | 'getAll' | 'getMedia' | 'openPersonLink',
+    params: unknown,
+    signal?: AbortSignal,
+  ): Promise<T> => {
+    if (destroyed || !port) {
+      return Promise.reject(
+        new OaksProtocolError({
+          code: 'CANCELLED',
+          message: 'Plugin session is not active',
+        }),
+      );
+    }
+    if (signal?.aborted) {
+      return Promise.reject(
+        new OaksProtocolError({ code: 'CANCELLED', message: 'Request aborted' }),
+      );
+    }
+    const requestId = `p_${++seq}`;
+    return new Promise<T>((resolve, reject) => {
+      let cleanupAbort: (() => void) | undefined;
+      if (signal) {
+        const onAbort = () => {
+          const entry = pending.get(requestId);
+          if (!entry) return;
+          pending.delete(requestId);
+          notify({ kind: 'notification', method: 'cancelRequest', params: { requestId } });
+          reject(new OaksProtocolError({ code: 'CANCELLED', message: 'Request cancelled' }));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        cleanupAbort = () => signal.removeEventListener('abort', onAbort);
+      }
+
+      pending.set(requestId, {
+        resolve: resolve as (v: unknown) => void,
+        reject,
+        cleanupAbort,
+      });
+
+      post({
+        kind: 'request',
+        requestId,
+        method,
+        params,
+      } as PluginToShellMessage);
+    });
+  };
+
+  const makeContext = (init: InitPayload): OaksPluginContext<F> => ({
+    get init() {
+      return currentInit ?? init;
+    },
+    getPeople: (params, opts) => sendRequest('getPeople', params, opts?.signal),
+    getAncestors: (params, opts) => sendRequest('getAncestors', params, opts?.signal),
+    getDescendants: (params, opts) => sendRequest('getDescendants', params, opts?.signal),
+    getAll: (opts) => sendRequest('getAll', {}, opts?.signal),
+    getMedia: (params, opts) => sendRequest('getMedia', params, opts?.signal),
+    async getMediaObjectUrl(mediaId, opts) {
+      const media = await sendRequest<MediaResponse>(
+        'getMedia',
+        { mediaId, maxWidth: opts?.maxWidth, maxHeight: opts?.maxHeight },
+        opts?.signal,
+      );
+      const blob = new Blob([media.data], { type: media.mimeType || 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      trackedObjectUrls.add(url);
+      trackedMediaBlobs.set(url, blob);
+      return url;
+    },
+    revokeMediaObjectUrl(url) {
+      if (trackedObjectUrls.delete(url)) {
+        trackedMediaBlobs.delete(url);
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      }
+    },
+    openPersonLink: (personId, url) => sendRequest('openPersonLink', { personId, url }),
+    selectPerson: (personId) =>
+      notify({ kind: 'notification', method: 'selectPerson', params: { personId } }),
+    setRootPerson: (personId) =>
+      notify({ kind: 'notification', method: 'requestRootPerson', params: { personId } }),
+    setPluginState: (pluginState) =>
+      notify({ kind: 'notification', method: 'updatePluginState', params: { pluginState } }),
+    setSettingsSchema: (settingsSchema) =>
+      notify({ kind: 'notification', method: 'updateSettingsSchema', params: { settingsSchema } }),
+    reportFatalError: (message, stack) =>
+      notify({ kind: 'notification', method: 'fatalError', params: { message, stack } }),
+  });
+
+  let ctx: OaksPluginContext<F> | null = null;
+
+  const handleMessage = async (ev: MessageEvent<ShellToPluginMessage>) => {
+    if (destroyed) return;
+    const msg = ev.data;
+    if (!msg || typeof msg !== 'object') return;
+
+    if (msg.kind === 'response') {
+      const entry = pending.get(msg.requestId);
+      if (!entry) return;
+      pending.delete(msg.requestId);
+      entry.cleanupAbort?.();
+      const payload = msg.payload as RpcResult<unknown>;
+      if (payload.ok) {
+        entry.resolve(payload.result);
+      } else {
+        entry.reject(new OaksProtocolError(payload.error));
+      }
+      return;
+    }
+
+    if (msg.kind === 'request' && msg.method === 'export') {
+      if (!ctx || !callbacks.onExport) {
+        post({
+          kind: 'response',
+          requestId: msg.requestId,
+          payload: {
+            ok: false,
+            error: {
+              code: 'UNSUPPORTED_FORMAT',
+              message: `Export format "${msg.params.format}" is not implemented`,
+            },
+          },
+        });
+        return;
+      }
+      try {
+        const result = await callbacks.onExport(msg.params.format, msg.params.options, ctx);
+        const transfer: Transferable[] = result.data instanceof ArrayBuffer ? [result.data] : [];
+        post(
+          {
+            kind: 'response',
+            requestId: msg.requestId,
+            payload: { ok: true, result },
+          },
+          transfer,
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        post({
+          kind: 'response',
+          requestId: msg.requestId,
+          payload: {
+            ok: false,
+            error: { code: 'INTERNAL_ERROR', message },
+          },
+        });
+      }
+      return;
+    }
+
+    if (msg.kind === 'notification') {
+      try {
+        switch (msg.method) {
+          case 'init': {
+            currentInit = msg.params;
+            ctx = makeContext(msg.params);
+            const ready = await callbacks.onInit(msg.params, ctx);
+            notify({ kind: 'notification', method: 'ready', params: ready });
+            break;
+          }
+          case 'setRootPerson': {
+            if (currentInit) currentInit = { ...currentInit, rootPersonId: msg.params.personId };
+            if (ctx && callbacks.onRootPersonChange) {
+              await callbacks.onRootPersonChange(msg.params.personId, ctx);
+            }
+            break;
+          }
+          case 'setSelectedPerson': {
+            if (currentInit) {
+              currentInit = { ...currentInit, selectedPersonId: msg.params.personId };
+            }
+            if (ctx && callbacks.onSelectedPersonChange) {
+              await callbacks.onSelectedPersonChange(msg.params.personId, ctx);
+            }
+            break;
+          }
+          case 'setSettings': {
+            if (currentInit) currentInit = { ...currentInit, settings: msg.params.settings };
+            if (ctx && callbacks.onSettingsChange) {
+              await callbacks.onSettingsChange(msg.params.settings, ctx);
+            }
+            break;
+          }
+          case 'setLocale': {
+            if (currentInit) currentInit = { ...currentInit, locale: msg.params.locale };
+            if (ctx && callbacks.onLocaleChange) {
+              await callbacks.onLocaleChange(msg.params.locale, ctx);
+            }
+            break;
+          }
+          case 'setTheme': {
+            if (currentInit) currentInit = { ...currentInit, theme: msg.params.theme };
+            if (ctx && callbacks.onThemeChange) {
+              await callbacks.onThemeChange(msg.params.theme, ctx);
+            }
+            break;
+          }
+          case 'cancelRequest': {
+            // Reserved for shell-initiated cancellations (e.g. export abort)
+            break;
+          }
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const stack = err instanceof Error ? err.stack : undefined;
+        notify({ kind: 'notification', method: 'fatalError', params: { message, stack } });
+      }
+    }
+  };
+
+  const attachPort = (incomingPort: MessagePort) => {
+    if (port || destroyed) return;
+    port = incomingPort;
+    port.onmessage = (ev) => {
+      void handleMessage(ev as MessageEvent<ShellToPluginMessage>);
+    };
+    port.start();
+    notify({ kind: 'notification', method: 'booted' });
+  };
+
+  if (options?.port) {
+    attachPort(options.port);
+  } else if (typeof window !== 'undefined') {
+    if (window.__OAKS_PORT__) {
+      attachPort(window.__OAKS_PORT__);
+    } else {
+      window.__OAKS_PORT_CALLBACKS__ = window.__OAKS_PORT_CALLBACKS__ ?? [];
+      window.__OAKS_PORT_CALLBACKS__.push(attachPort);
+
+      // Developer Mode (`http://localhost:<port>`): listen for direct parent bootstrap transfer
+      windowMessageListener = (ev: MessageEvent) => {
+        if (ev.source !== window.parent) return;
+        const data = ev.data as OaksBootstrapMessage | undefined;
+        if (
+          !data ||
+          data.type !== 'oaks:bootstrap' ||
+          data.protocolVersion !== OAKS_PROTOCOL_VERSION ||
+          !ev.ports?.[0]
+        ) {
+          return;
+        }
+        if (windowMessageListener) {
+          window.removeEventListener('message', windowMessageListener);
+          windowMessageListener = null;
+        }
+        attachPort(ev.ports[0]);
+      };
+      window.addEventListener('message', windowMessageListener);
+
+      // Signal Dev Mode parent (safe no-op in srcdoc mode where parent uses iframe onload)
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage(
+            { type: 'oaks:dev-ready', protocolVersion: OAKS_PROTOCOL_VERSION },
+            '*',
+          );
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  return {
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      if (windowMessageListener && typeof window !== 'undefined') {
+        window.removeEventListener('message', windowMessageListener);
+        windowMessageListener = null;
+      }
+      for (const [, entry] of pending) {
+        entry.cleanupAbort?.();
+        entry.reject(new OaksProtocolError({ code: 'CANCELLED', message: 'Plugin destroyed' }));
+      }
+      pending.clear();
+      for (const url of trackedObjectUrls) {
+        trackedMediaBlobs.delete(url);
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      }
+      trackedObjectUrls.clear();
+      if (port) {
+        try {
+          port.close();
+        } catch {
+          // ignore
+        }
+        port = null;
+      }
+      callbacks.onDestroy?.();
+    },
+  };
+}

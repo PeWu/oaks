@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OAKS Dev Shell &amp; Protocol Inspector</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-row">
+        <div class="brand">
+          <span class="dev-badge">DEV ONLY</span>
+          <strong>OAKS Dev Shell</strong>
+        </div>
+
+        <label class="inline-field">
+          <span>Mode</span>
+          <select id="mode-select">
+            <option value="sandbox">Sandbox (srcdoc + CSP)</option>
+            <option value="dev">Vite HMR (mountDevMode)</option>
+          </select>
+        </label>
+
+        <input
+          id="target-url"
+          class="url-input"
+          type="text"
+          placeholder="/__oaks_dev/manifest.json or http://localhost:5174"
+          spellcheck="false"
+        />
+
+        <label class="inline-field">
+          <span>Format</span>
+          <select id="format-select" title="Override negotiated DataFormat or use manifest order">
+            <option value="auto" selected>Auto (Manifest)</option>
+            <option value="simple">simple</option>
+            <option value="hub">hub</option>
+            <option value="gedcom">gedcom</option>
+            <option value="wikitree">wikitree</option>
+          </select>
+        </label>
+
+        <div class="btn-group">
+          <button id="mount-btn" class="btn primary">Mount</button>
+          <button id="reload-btn" class="btn">Reload</button>
+          <button id="rebuild-btn" class="btn" hidden>Rebuild</button>
+        </div>
+
+        <label class="checkbox-field" id="autoreload-wrap" hidden>
+          <input id="autoreload-check" type="checkbox" checked />
+          <span>Auto-reload</span>
+        </label>
+
+        <span id="status-pill" class="status-pill status-idle">idle</span>
+      </div>
+
+      <div class="topbar-row controls-row">
+        <label class="inline-field">
+          <span>Dataset</span>
+          <select id="dataset-select">
+            <option value="rich">Rich 4-Gen (GEDCOM + Media + Coords)</option>
+            <option value="wikitree">Mock WikiTree Profiles (Native)</option>
+            <option value="lazy">Simulated Lazy / Partial</option>
+            <option value="single">Single Person</option>
+            <option value="empty">Empty Tree (0 People)</option>
+          </select>
+        </label>
+
+        <label class="btn file-btn">
+          <span>Load .ged/.gdz</span>
+          <input id="gedcom-file" type="file" accept=".ged,.gdz,.zip" hidden />
+        </label>
+
+        <div id="lazy-controls" class="lazy-controls" hidden>
+          <label class="inline-field">
+            <span>Delay</span>
+            <select id="lazy-delay">
+              <option value="0">0 ms</option>
+              <option value="250" selected>250 ms</option>
+              <option value="1000">1000 ms</option>
+            </select>
+          </label>
+          <label class="inline-field">
+            <span>Fault</span>
+            <select id="lazy-fault">
+              <option value="none" selected>None</option>
+              <option value="rate-limit">Rate Limit (429)</option>
+              <option value="network-error">Network Error</option>
+              <option value="timeout">Timeout</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="inline-field">
+          <span>Root</span>
+          <select id="root-select"></select>
+        </label>
+
+        <label class="inline-field" title="Emit setSelectedPerson independently without re-rooting">
+          <span>Selected</span>
+          <select id="selected-select"></select>
+        </label>
+
+        <div class="btn-group">
+          <button id="null-root-btn" class="btn" title="Send rootPersonId = null">null Root</button>
+          <button
+            id="cancel-test-btn"
+            class="btn"
+            title="Trigger rapid root switches to test AbortController cancellation"
+          >
+            Rapid Switch
+          </button>
+          <button
+            id="switch-source-btn"
+            class="btn"
+            title="Test switchDataSource full iframe teardown"
+          >
+            Teardown Test
+          </button>
+        </div>
+
+        <label class="inline-field">
+          <span>Theme</span>
+          <select id="theme-select">
+            <option value="light" selected>Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </label>
+
+        <label class="inline-field">
+          <span>Locale</span>
+          <select id="locale-select">
+            <option value="en" selected>en</option>
+            <option value="pl">pl</option>
+            <option value="de">de</option>
+            <option value="fr">fr</option>
+          </select>
+        </label>
+
+        <div id="export-buttons" class="btn-group"></div>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="stage">
+        <div class="stage-meta" id="stage-meta">
+          <span id="meta-format">Format: —</span>
+          <span id="meta-network" class="meta-badge">Sandbox: —</span>
+          <span id="meta-bundle">Bundle: —</span>
+          <span id="meta-build">Watch: off</span>
+        </div>
+        <div id="warn-banner" class="warn-banner" hidden></div>
+        <div id="error-banner" class="error-banner" hidden></div>
+        <div id="pane" class="pane-container"></div>
+      </section>
+
+      <aside class="inspector">
+        <nav class="tabs" role="tablist">
+          <button class="tab active" data-tab="protocol" role="tab">
+            Protocol <span id="protocol-count" class="count-badge">0</span>
+          </button>
+          <button class="tab" data-tab="settings" role="tab">Settings</button>
+          <button class="tab" data-tab="state" role="tab">State &amp; Info</button>
+          <button class="tab" data-tab="exports" role="tab">Exports</button>
+        </nav>
+
+        <div id="tab-protocol" class="tab-panel active">
+          <div class="panel-toolbar">
+            <input
+              id="protocol-filter"
+              class="filter-input"
+              type="text"
+              placeholder="Filter method / id / payload..."
+            />
+            <button id="clear-protocol-btn" class="btn">Clear</button>
+          </div>
+          <div id="protocol-list" class="protocol-list"></div>
+          <pre id="protocol-detail" class="json-viewer">Select a frame to inspect its payload.</pre>
+        </div>
+
+        <div id="tab-settings" class="tab-panel">
+          <div class="panel-toolbar">
+            <span class="muted" style="flex: 1">Declared settingsSchema controls</span>
+            <button id="reset-settings-btn" class="btn">Reset Defaults</button>
+          </div>
+          <div id="settings-form" class="settings-form">
+            <p class="muted">Mount a plugin to inspect and edit its declared settingsSchema.</p>
+          </div>
+          <h4 class="section-heading">Current Settings JSON</h4>
+          <pre id="settings-json" class="json-viewer">{}</pre>
+        </div>
+
+        <div id="tab-state" class="tab-panel">
+          <h4 class="section-heading">Live Session State</h4>
+          <pre id="state-json" class="json-viewer">{}</pre>
+          <h4 class="section-heading">Manifest / Target</h4>
+          <pre id="manifest-json" class="json-viewer">null</pre>
+        </div>
+
+        <div id="tab-exports" class="tab-panel">
+          <div id="export-preview" class="export-preview">
+            <p class="muted">Click any export format button in the toolbar to test onExport().</p>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
