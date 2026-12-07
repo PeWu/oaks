@@ -1,6 +1,6 @@
 {
   "name": "@oaksjs/plugin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-dependency OAKS v1 plugin SDK, protocol types, and manifest schema",
   "type": "module",
   "license": "Apache-2.0",

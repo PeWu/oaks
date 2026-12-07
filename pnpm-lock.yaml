@@ -105,10 +105,10 @@ importers:
   packages/datasource:
     dependencies:
       '@oaksjs/plugin':
-        specifier: ^0.1.0
+        specifier: ^0.1.1
         version: link:../plugin
       '@oaksjs/shell':
-        specifier: ^0.1.0
+        specifier: ^0.1.1
         version: link:../shell
       fflate:
         specifier: ^0.8.2
@@ -130,13 +130,13 @@ importers:
   packages/devtools:
     dependencies:
       '@oaksjs/datasource':
-        specifier: ^0.1.0
+        specifier: ^0.1.1
         version: link:../datasource
       '@oaksjs/plugin':
-        specifier: ^0.1.0
+        specifier: ^0.1.1
         version: link:../plugin
       '@oaksjs/shell':
-        specifier: ^0.1.0
+        specifier: ^0.1.1
         version: link:../shell
       esbuild:
         specifier: ^0.25.4
@@ -164,7 +164,7 @@ importers:
   packages/shell:
     dependencies:
       '@oaksjs/plugin':
-        specifier: ^0.1.0
+        specifier: ^0.1.1
         version: link:../plugin
     devDependencies:
       typescript:
