@@ -2,24 +2,22 @@
 
 **OAKS v1** (`protocolVersion: "1"`) is an open, neutral, read-only protocol and TypeScript SDK that decouples genealogy **Data Sources** (GEDCOM, GEDZIP, WikiTree, Gramps, or custom app backends) from **Visualization Plugins** (trees, fan charts, timelines, biographical pages, maps) inside a browser-enforced zero-egress sandbox.
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│ Host Application / Shell  (@oaksjs/shell + @oaksjs/datasource or custom)│
-│                                                                         │
-│  ┌──────────────┐     ┌────────────────────┐     ┌───────────────────┐  │
-│  │  DataSource  │◄───►│    PaneSession     │◄───►│ PluginBundleLoader│  │
-│  │ (credentials │     │ (format converters,│     │ (manifest schema  │  │
-│  │  stay here)  │     │  media/link/export)│     │  + SHA-256 check) │  │
-│  └──────────────┘     └─────────┬──────────┘     └───────────────────┘  │
-└─────────────────────────────────┼───────────────────────────────────────┘
-                                  │ MessageChannel (MessagePort)
-┌─────────────────────────────────▼───────────────────────────────────────┐
-│ <iframe sandbox="allow-scripts" srcdoc="...">                           │
-│   Content Security Policy: default-src 'none'; script-src 'nonce-…' …   │
-│   ┌──────────────────────────────────────────────────────────────────┐  │
-│   │ Visualization Plugin (@oaksjs/plugin, single-file verified JS)   │  │
-│   └──────────────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+  subgraph host["Host Application / Shell (@oaksjs/shell + @oaksjs/datasource or custom)"]
+    direction LR
+    ds["<b>DataSource</b><br/>credentials stay here"]
+    ps["<b>PaneSession</b><br/>format converters,<br/>media / link / export"]
+    pbl["<b>PluginBundleLoader</b><br/>manifest schema +<br/>SHA-256 check"]
+    ds <--> ps
+    ps <--> pbl
+  end
+
+  subgraph sandbox["Sandboxed iframe (sandbox='allow-scripts', srcdoc)"]
+    plugin["<b>Visualization Plugin</b><br/>@oaksjs/plugin · single-file verified JS<br/>CSP: default-src 'none'; script-src 'nonce-…'"]
+  end
+
+  host <-->|"MessageChannel (MessagePort)"| sandbox
 ```
 
 ## Core Guarantees
