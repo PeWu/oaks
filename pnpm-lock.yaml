@@ -15,7 +15,7 @@ importers:
         specifier: ^0.1.0
         version: link:packages/datasource
       '@oaksjs/devtools':
-        specifier: ^0.1.0
+        specifier: ^0.2.0
         version: link:packages/devtools
       '@oaksjs/plugin':
         specifier: ^0.1.0

@@ -1,5 +1,16 @@
 # @oaksjs/devtools
 
+## 0.2.0
+
+### Minor Changes
+
+- Add piece-based manifest assembly to `@oaksjs/devtools`:
+
+  - New `--manifest-out <path>` option on `oaks pack` to emit an assembled, validated manifest JSON without mutating source `manifest.json`.
+  - New `--bundle-url`, `--version`, `--release-date`, `--readme`, and `--changelog` flags on `oaks pack` (plus `--readme` and `--changelog` on `oaks dev`).
+  - Automatic fallback to sibling `package.json` (`version`, `license`, `repository`, `homepage`, `author`, `description`), `PLUGIN_README.md`, and Keep-a-Changelog `CHANGELOG.md` (deriving `changelog` entries and `releaseDate`).
+  - Exported `assembleManifest`, `parseChangelogMarkdown`, and `normalizeRepositoryUrl` via `@oaksjs/devtools` and `@oaksjs/devtools/manifest`.
+
 ## 0.1.1
 
 ### Patch Changes
