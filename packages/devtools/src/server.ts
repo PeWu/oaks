@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validatePluginManifest } from '@oaksjs/plugin/manifest';
 import { buildHostFrameSrcDirective } from '@oaksjs/shell';
+import { assembleManifest } from './manifest.js';
 import {
   buildPluginBundleInMemory,
   detectDefaultEntry,
@@ -49,6 +50,10 @@ export interface DevServerOptions {
   pluginDir?: string;
   /** Path to `manifest.json` relative to `pluginDir`. Defaults to `'manifest.json'`. */
   manifest?: string;
+  /** Optional Markdown file to embed as `manifest.readme` (auto-discovers sibling `PLUGIN_README.md`). */
+  readme?: string;
+  /** Optional Keep-a-Changelog file to parse into `manifest.changelog` (auto-discovers sibling `CHANGELOG.md`). */
+  changelog?: string;
   /** Optional entry file to watch & rebuild on save (auto-detected if omitted). */
   entry?: string;
   /** Output bundle path relative to `pluginDir` (used to ignore output changes if watched). */
@@ -195,22 +200,26 @@ export async function startDevServer(options: DevServerOptions = {}): Promise<De
       return { ok: false, error: `Manifest not found at ${manifestPathAbs}` };
     }
     try {
-      const raw = JSON.parse(fs.readFileSync(manifestPathAbs, 'utf8')) as Record<string, unknown>;
-      if (inMemorySha256) {
-        raw.bundleUrl = '/__oaks_dev/bundle.js';
-        raw.sha256 = inMemorySha256;
-      }
-      const validation = validatePluginManifest(raw, {
+      const assembled = assembleManifest({
+        manifestPath: manifestPathAbs,
+        cwd: pluginDir,
+        bundleUrl: inMemorySha256 ? '/__oaks_dev/bundle.js' : undefined,
+        sha256: inMemorySha256 ?? undefined,
+        overrideSha256: Boolean(inMemorySha256),
+        readmePath: options.readme,
+        changelogPath: options.changelog,
+      });
+      const validation = validatePluginManifest(assembled.manifest, {
         allowLocalHttpNetworkAccess: allowLocalHttp,
       });
-      if (!validation.valid) {
+      if (!validation.valid || !validation.manifest) {
         return { ok: false, error: `Manifest validation failed: ${validation.errors.join('; ')}` };
       }
-      return { ok: true, json: JSON.stringify(raw, null, 2) };
+      return { ok: true, json: JSON.stringify(validation.manifest, null, 2) };
     } catch (err) {
       return {
         ok: false,
-        error: `Failed to parse manifest.json: ${err instanceof Error ? err.message : String(err)}`,
+        error: `Failed to assemble manifest.json: ${err instanceof Error ? err.message : String(err)}`,
       };
     }
   };
@@ -329,10 +338,22 @@ export async function startDevServer(options: DevServerOptions = {}): Promise<De
         }
       }
     }
-    // Also watch manifest.json directly if it lives outside watchRoot
-    if (fs.existsSync(manifestPathAbs)) {
+    // Also watch manifest.json and its auxiliary source pieces (package.json, readme, changelog)
+    const manifestDir = path.dirname(manifestPathAbs);
+    const auxFiles = new Set<string>([
+      manifestPathAbs,
+      path.join(manifestDir, 'package.json'),
+      options.readme
+        ? path.resolve(pluginDir, options.readme)
+        : path.join(manifestDir, 'PLUGIN_README.md'),
+      options.changelog
+        ? path.resolve(pluginDir, options.changelog)
+        : path.join(manifestDir, 'CHANGELOG.md'),
+    ]);
+    for (const filePath of auxFiles) {
+      if (!fs.existsSync(filePath)) continue;
       try {
-        const mw = fs.watch(manifestPathAbs, () => {
+        const mw = fs.watch(filePath, () => {
           scheduleBuild();
         });
         watchers.push(mw);

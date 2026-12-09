@@ -12,9 +12,11 @@ Create a standalone directory for your plugin with four files:
 
 ```
 my-oaks-plugin/
-├── package.json       # depends on @oaksjs/plugin; uses @oaksjs/devtools (`oaks`) to dev/pack/validate
+├── package.json       # version, license, repository; uses @oaksjs/devtools (`oaks`)
 ├── tsconfig.json      # strict ES2022 + DOM TypeScript config
-├── manifest.json      # static OAKS v1 metadata + SHA-256 digest
+├── manifest.json      # source OAKS v1 metadata (no sha256 or inline readme/changelog needed)
+├── PLUGIN_README.md   # optional user-facing About markdown (auto-embedded into manifest.readme)
+├── CHANGELOG.md       # optional Keep-a-Changelog file (auto-parsed into manifest.changelog & releaseDate)
 └── src/
     └── index.ts       # plugin entrypoint calling createPlugin(...)
 ```
@@ -42,8 +44,8 @@ npm install -D @oaksjs/devtools typescript
   "scripts": {
     "dev": "oaks dev",
     "typecheck": "tsc --noEmit",
-    "build": "oaks pack --entry src/index.ts --out dist/plugin.js --manifest manifest.json --update-manifest",
-    "validate": "oaks validate --manifest manifest.json"
+    "build": "oaks pack --entry src/index.ts --out dist/plugin.js --manifest manifest.json --manifest-out dist/manifest.json",
+    "validate": "oaks validate --manifest dist/manifest.json"
   },
   "dependencies": {
     "@oaksjs/plugin": "^0.1.0"
@@ -72,7 +74,7 @@ npm install -D @oaksjs/devtools typescript
 }
 ```
 
-### `manifest.json`
+### `manifest.json` (source)
 
 ```json
 {
@@ -80,12 +82,7 @@ npm install -D @oaksjs/devtools typescript
   "title": "My OAKS Plugin",
   "description": "Concise summary of what this visualization displays.",
   "author": "Your Name",
-  "version": "1.0.0",
-  "releaseDate": "2026-01-15",
-  "license": "Apache-2.0",
   "protocolVersion": "1",
-  "bundleUrl": "./dist/plugin.js",
-  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
   "networkAccess": [],
   "supportedFormats": ["simple"],
   "capabilities": {
@@ -97,7 +94,12 @@ npm install -D @oaksjs/devtools typescript
 
 - `id` must match `^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$`.
 - `capabilities.queries` should list the query RPCs your plugin calls (`getPeople`, `getAncestors`, `getDescendants`, `getAll`).
-- `sha256` is overwritten automatically when you run `oaks pack --update-manifest`.
+- When emitting a built manifest via `oaks pack --manifest-out dist/manifest.json` (or during `oaks dev`), `@oaksjs/devtools` automatically assembles:
+  - `sha256` from the built bundle and `bundleUrl` relative to `--manifest-out` (or overridden with `--bundle-url` in release CI)
+  - `version`, `license`, `repositoryUrl`, and `homepageUrl` from sibling `package.json` (unless explicitly set in `manifest.json`)
+  - `readme` from sibling `PLUGIN_README.md` (or `--readme <path>`)
+  - `changelog` and `releaseDate` from sibling `CHANGELOG.md` (or `--changelog <path>`)
+- Alternatively, if you commit a complete `manifest.json` directly, `oaks pack --update-manifest` stamps `sha256` in place.
 - Leave `networkAccess: []` unless your plugin genuinely requires external HTTPS origins (e.g. map tiles). Every origin in `networkAccess` must be a strict `https://host[:port]` with no wildcards or paths, and shells will prompt users for explicit approval before loading it.
 - **Choosing a format:** Prefer `supportedFormats: ["simple"]` for trees, fan charts, pedigree lists, and cards. Use `["hub"]` when you need places with `{ lat, lng }` coordinates, citations, sources, or full structured event metadata.
 - Optional catalog/README fields (`version`, `releaseDate`, `license`, `homepageUrl`, `repositoryUrl`, `previewImage`, `readme`, `screenshots`, `changelog`) are validated against `@oaksjs/plugin/manifest-schema` (and at runtime via `validatePluginManifest` from `@oaksjs/plugin/manifest`). See [`protocol-v1.md`](protocol-v1.md#2-static-plugin-manifest-manifestjson).
@@ -398,16 +400,25 @@ To avoid repeating boilerplate across plugins while keeping core `@oaksjs/plugin
 Use `oaks pack` (provided by `@oaksjs/devtools`) to bundle your plugin into a single IIFE browser file, preserve third-party license headers (`--legal-comments eof` by default), stamp its exact SHA-256 into `manifest.json`, and validate the manifest against `@oaksjs/plugin/manifest-schema`:
 
 ```bash
-# Bundle dist/plugin.js, stamp SHA-256, and validate manifest.json:
-npx oaks pack --entry src/index.ts --out dist/plugin.js --manifest manifest.json --update-manifest
+# Bundle dist/plugin.js and emit an assembled, validated dist/manifest.json (recommended):
+npx oaks pack --entry src/index.ts --out dist/plugin.js --manifest manifest.json --manifest-out dist/manifest.json
 
-# Validate an existing manifest.json & bundle SHA-256 without rebuilding:
-npx oaks validate --manifest manifest.json
+# Release build overriding bundleUrl with the immutable hosted URL:
+npx oaks pack --out dist/plugin.js --manifest manifest.json --manifest-out dist/manifest.json \
+  --bundle-url "https://example.github.io/my-plugin/v0.1.0/plugin.js"
+
+# Validate the built dist/manifest.json & bundle SHA-256 without rebuilding:
+npx oaks validate --manifest dist/manifest.json
 ```
 
 Built-in esbuild asset loaders: `.css` → `'text'`, `.svg` → `'text'`, and `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.woff`, `.woff2`, `.ttf` → `'dataurl'`.
 
 Optional flags for `oaks pack`:
+- `--manifest-out <path>` — write the assembled, validated manifest JSON to a separate output file (never mutates source `manifest.json`).
+- `--update-manifest` — legacy in-place mode that stamps computed `sha256` directly into `--manifest`.
+- `--bundle-url <url>` — override `manifest.bundleUrl` in the emitted manifest (ideal for release CI).
+- `--version <ver>` / `--release-date <YYYY-MM-DD>` — override `manifest.version` / `manifest.releaseDate` (otherwise inherited from `package.json` and `CHANGELOG.md`).
+- `--readme <path>` / `--changelog <path>` — embed a Markdown README or Keep-a-Changelog file (otherwise auto-discovers sibling `PLUGIN_README.md` and `CHANGELOG.md`).
 - `--legal-comments <eof|inline|linked|none|external>` — defaults to `eof` so bundled open-source license notices are preserved.
 - `--jsx <automatic|transform|preserve>` — enables JSX bundling for React/Preact ports.
 - `--sourcemap [inline|linked|external]` — emits sourcemaps for debugging.

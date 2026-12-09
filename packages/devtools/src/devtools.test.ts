@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { normalizeRepositoryUrl, parseChangelogMarkdown } from './manifest.js';
 import { createBuiltInDataSources, FaultInjectingLazyDataSource } from './mock-datasources.js';
 import { packPlugin, validateBundleManifest } from './pack.js';
 import { startDevServer } from './server.js';
@@ -83,6 +84,163 @@ console.log(info.css.length, info.fontUrl.startsWith('data:'));
 
     const validated = await validateBundleManifest({ cwd: dir });
     expect(validated.sha256).toBe(packed.sha256);
+  });
+
+  it('assembles dist/manifest.json from minimal source manifest, package.json, PLUGIN_README.md, and CHANGELOG.md without mutating source', async () => {
+    const dir = makeTempDir('oaks-pack-assemble-');
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'index.ts'), 'console.log("assembled");\n');
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'assembled-plugin',
+          version: '0.2.0',
+          license: 'Apache-2.0',
+          repository: { type: 'git', url: 'https://github.com/PeWu/assembled-plugin.git' },
+          homepage: 'https://github.com/PeWu/assembled-plugin',
+        },
+        null,
+        2,
+      ),
+    );
+    fs.writeFileSync(
+      path.join(dir, 'PLUGIN_README.md'),
+      'Interactive chart powered by **Assembled**.\n\n- Fast\n- Offline\n',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'CHANGELOG.md'),
+      `# Changelog
+
+## [Unreleased]
+- Work in progress item that should be ignored
+
+## [0.2.0] - 2026-12-10
+### Added
+- Support for separate manifest assembly
+  spanning two lines
+- Vector PDF export
+
+## [v0.1.0](https://github.com/PeWu/assembled-plugin/releases/tag/v0.1.0) (2026-12-09)
+* Initial release
+
+[0.2.0]: https://github.com/PeWu/assembled-plugin/compare/v0.1.0...v0.2.0
+`,
+    );
+
+    const sourceManifestText =
+      JSON.stringify(
+        {
+          id: 'assembled-plugin',
+          title: 'Assembled Plugin',
+          description: 'Built from pieces.',
+          author: 'Przemek Wiech',
+          protocolVersion: '1',
+          networkAccess: [],
+          supportedFormats: ['simple'],
+          capabilities: { queries: ['getAll'] },
+        },
+        null,
+        2,
+      ) + '\n';
+    fs.writeFileSync(path.join(dir, 'manifest.json'), sourceManifestText);
+
+    const packed = await packPlugin({
+      cwd: dir,
+      out: 'dist/plugin.js',
+      manifest: 'manifest.json',
+      manifestOut: 'dist/manifest.json',
+    });
+
+    // Source manifest.json must remain untouched
+    expect(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')).toBe(sourceManifestText);
+    expect(packed.manifestOutPath).toBe(path.join(dir, 'dist', 'manifest.json'));
+
+    const emitted = JSON.parse(
+      fs.readFileSync(path.join(dir, 'dist', 'manifest.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    expect(emitted.version).toBe('0.2.0');
+    expect(emitted.releaseDate).toBe('2026-12-10');
+    expect(emitted.license).toBe('Apache-2.0');
+    expect(emitted.repositoryUrl).toBe('https://github.com/PeWu/assembled-plugin');
+    expect(emitted.homepageUrl).toBe('https://github.com/PeWu/assembled-plugin');
+    expect(emitted.readme).toBe('Interactive chart powered by **Assembled**.\n\n- Fast\n- Offline');
+    expect(emitted.changelog).toEqual([
+      {
+        version: '0.2.0',
+        date: '2026-12-10',
+        changes: ['Support for separate manifest assembly spanning two lines', 'Vector PDF export'],
+      },
+      {
+        version: '0.1.0',
+        date: '2026-12-09',
+        changes: ['Initial release'],
+      },
+    ]);
+    expect(emitted.bundleUrl).toBe('./plugin.js');
+    expect(emitted.sha256).toBe(packed.sha256);
+
+    // `oaks validate --manifest dist/manifest.json` resolves `./plugin.js` next to `dist/manifest.json`
+    const validatedLocal = await validateBundleManifest({
+      cwd: dir,
+      manifest: 'dist/manifest.json',
+    });
+    expect(validatedLocal.sha256).toBe(packed.sha256);
+
+    // Release build with explicit remote --bundle-url and explicit --readme override
+    fs.writeFileSync(path.join(dir, 'CUSTOM_README.md'), 'Custom release readme.');
+    const releasePacked = await packPlugin({
+      cwd: dir,
+      out: 'dist/plugin.js',
+      manifest: 'manifest.json',
+      manifestOut: 'dist/manifest.json',
+      bundleUrl: 'https://pewu.github.io/assembled-plugin/v0.2.0/plugin.js',
+      readme: 'CUSTOM_README.md',
+    });
+    expect(releasePacked.manifest?.bundleUrl).toBe(
+      'https://pewu.github.io/assembled-plugin/v0.2.0/plugin.js',
+    );
+    expect(releasePacked.manifest?.readme).toBe('Custom release readme.');
+
+    const validatedRemote = await validateBundleManifest({
+      cwd: dir,
+      manifest: 'dist/manifest.json',
+      bundle: 'dist/plugin.js',
+    });
+    expect(validatedRemote.sha256).toBe(releasePacked.sha256);
+
+    // Reject contradictory --manifest-out + --update-manifest
+    await expect(
+      packPlugin({
+        cwd: dir,
+        manifest: 'manifest.json',
+        manifestOut: 'dist/manifest.json',
+        updateManifest: true,
+      }),
+    ).rejects.toThrow(/Cannot combine --manifest-out with --update-manifest/);
+  });
+
+  it('parses changelog truncation warnings and normalizes package repository URLs', () => {
+    const manySections = Array.from(
+      { length: 32 },
+      (_, i) =>
+        `## [0.${32 - i}.0] - 2026-01-${String((i % 28) + 1).padStart(2, '0')}\n- Change ${i}\n`,
+    ).join('\n');
+    const parsed = parseChangelogMarkdown(manySections);
+    expect(parsed.entries).toHaveLength(30);
+    expect(parsed.warnings).toHaveLength(1);
+    expect(parsed.warnings[0]).toMatch(/truncated to newest 30/i);
+
+    expect(
+      normalizeRepositoryUrl({ type: 'git', url: 'git+https://github.com/PeWu/topola-oaks.git' }),
+    ).toBe('https://github.com/PeWu/topola-oaks');
+    expect(normalizeRepositoryUrl('github:PeWu/topola-oaks')).toBe(
+      'https://github.com/PeWu/topola-oaks',
+    );
+    expect(normalizeRepositoryUrl('git@github.com:PeWu/topola-oaks.git')).toBe(
+      'https://github.com/PeWu/topola-oaks',
+    );
+    expect(normalizeRepositoryUrl('http://insecure.example/repo')).toBeUndefined();
   });
 });
 
@@ -247,6 +405,63 @@ describe('@oaksjs/devtools Dev Shell server', () => {
         req.on('error', reject);
       });
       expect(traversalStatus).toBe(403);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('assembles minimal source-only manifest.json with package.json, PLUGIN_README.md, and CHANGELOG.md in oaks dev', async () => {
+    const pluginDir = makeTempDir('oaks-dev-assemble-');
+    const uiDir = makeTempDir('oaks-dev-ui-');
+    fs.writeFileSync(path.join(uiDir, 'index.html'), '<!doctype html><html><body>OK</body></html>');
+    fs.mkdirSync(path.join(pluginDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'src', 'index.ts'), 'console.log("dev-assembled");\n');
+    fs.writeFileSync(
+      path.join(pluginDir, 'package.json'),
+      JSON.stringify({ name: 'dev-assembled', version: '0.1.0', license: 'Apache-2.0' }, null, 2),
+    );
+    fs.writeFileSync(path.join(pluginDir, 'PLUGIN_README.md'), 'Dev assembled readme.');
+    fs.writeFileSync(
+      path.join(pluginDir, 'CHANGELOG.md'),
+      '## [0.1.0] - 2026-12-09\n- Initial dev release\n',
+    );
+    const minimalSource = JSON.stringify(
+      {
+        id: 'dev-assembled',
+        title: 'Dev Assembled',
+        description: 'Minimal manifest without sha256 or bundleUrl.',
+        author: 'Test',
+        protocolVersion: '1',
+        networkAccess: [],
+        supportedFormats: ['simple'],
+        capabilities: { queries: ['getPeople'] },
+      },
+      null,
+      2,
+    );
+    fs.writeFileSync(path.join(pluginDir, 'manifest.json'), minimalSource);
+
+    const server = await startDevServer({ pluginDir, uiDir, port: 0, watch: true });
+    try {
+      expect(fs.readFileSync(path.join(pluginDir, 'manifest.json'), 'utf8')).toBe(minimalSource);
+      const res = await fetch(`${server.url}__oaks_dev/manifest.json`);
+      expect(res.status).toBe(200);
+      const manifest = (await res.json()) as {
+        version?: string;
+        releaseDate?: string;
+        readme?: string;
+        changelog?: Array<{ version: string; date?: string; changes: string[] }>;
+        bundleUrl: string;
+        sha256: string;
+      };
+      expect(manifest.version).toBe('0.1.0');
+      expect(manifest.releaseDate).toBe('2026-12-09');
+      expect(manifest.readme).toBe('Dev assembled readme.');
+      expect(manifest.changelog).toEqual([
+        { version: '0.1.0', date: '2026-12-09', changes: ['Initial dev release'] },
+      ]);
+      expect(manifest.bundleUrl).toBe('/__oaks_dev/bundle.js');
+      expect(manifest.sha256).toMatch(/^[0-9a-f]{64}$/);
     } finally {
       await server.close();
     }

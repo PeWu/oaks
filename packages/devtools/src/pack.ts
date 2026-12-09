@@ -4,6 +4,7 @@ import path from 'node:path';
 import { build, type Loader } from 'esbuild';
 import { validatePluginManifest } from '@oaksjs/plugin/manifest';
 import type { PluginManifest } from '@oaksjs/plugin/types';
+import { assembleManifest } from './manifest.js';
 
 /** Recommended maximum size (3 MB) for a single-file OAKS registry plugin bundle. */
 export const MAX_REGISTRY_BUNDLE_BYTES = 3 * 1024 * 1024;
@@ -188,10 +189,22 @@ export async function buildPluginBundleInMemory(
 export interface PackPluginOptions extends BundleBuildOptions {
   /** Output bundle path. Defaults to local `manifest.bundleUrl` or `dist/plugin.js`. */
   out?: string;
-  /** Manifest path. Defaults to `manifest.json`. */
+  /** Source manifest path. Defaults to `manifest.json`. */
   manifest?: string;
-  /** Overwrite `manifest.json#sha256` with the computed digest (written atomically after validation). */
+  /** Emit assembled, validated manifest JSON to a separate output file (e.g. `dist/manifest.json`) without mutating source `manifest.json`. */
+  manifestOut?: string;
+  /** Overwrite `manifest.json#sha256` in place with the computed digest (mutually exclusive with `manifestOut`). */
   updateManifest?: boolean;
+  /** Override `manifest.bundleUrl` in the assembled manifest (e.g. immutable release URL in CI). */
+  bundleUrl?: string;
+  /** Override `manifest.version` in the assembled manifest. */
+  version?: string;
+  /** Override `manifest.releaseDate` (`YYYY-MM-DD`) in the assembled manifest. */
+  releaseDate?: string;
+  /** Markdown file to embed as `manifest.readme` (auto-discovers sibling `PLUGIN_README.md` if omitted). */
+  readme?: string;
+  /** Keep-a-Changelog Markdown file to parse into `manifest.changelog` (auto-discovers sibling `CHANGELOG.md` if omitted). */
+  changelog?: string;
   /** Skip bundling and only hash + validate an existing output bundle. */
   hashOnly?: boolean;
   /** Allow `http://localhost` in `manifest.networkAccess` during local testing only. */
@@ -202,6 +215,8 @@ export interface PackPluginOptions extends BundleBuildOptions {
 export interface PackPluginResult {
   outPath: string;
   manifestPath?: string;
+  /** Path where the assembled manifest was written when `manifestOut` was provided. */
+  manifestOutPath?: string;
   bytes: number;
   sha256: string;
   manifest?: PluginManifest;
@@ -216,11 +231,18 @@ function writeFileAtomic(filePath: string, content: string): void {
   fs.renameSync(tmpPath, filePath);
 }
 
-/** Bundles a plugin entry into a single offline IIFE JS file, validates `manifest.json`, and optionally updates `sha256`. */
+/** Bundles a plugin entry into a single offline IIFE JS file, assembles & validates `manifest.json`, and emits or updates the manifest. */
 export async function packPlugin(options: PackPluginOptions): Promise<PackPluginResult> {
+  if (options.manifestOut && options.updateManifest) {
+    throw new Error(
+      'Cannot combine --manifest-out with --update-manifest; use --manifest-out to emit a built manifest without mutating the source manifest.',
+    );
+  }
+
   const cwd = path.resolve(options.cwd ?? process.cwd());
-  const manifestExplicit = options.manifest !== undefined;
+  const manifestExplicit = options.manifest !== undefined || options.manifestOut !== undefined;
   const manifestPath = path.resolve(cwd, options.manifest ?? 'manifest.json');
+  const manifestOutPath = options.manifestOut ? path.resolve(cwd, options.manifestOut) : undefined;
   if (manifestExplicit && !fs.existsSync(manifestPath)) {
     throw new Error(`Manifest file not found: ${manifestPath}`);
   }
@@ -278,15 +300,22 @@ export async function packPlugin(options: PackPluginOptions): Promise<PackPlugin
 
   if (fs.existsSync(manifestPath)) {
     resolvedManifestPath = manifestPath;
-    const parsedRaw: unknown = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    const isPlainObj =
-      parsedRaw !== null && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw);
-    const rawObj = isPlainObj ? (parsedRaw as Record<string, unknown>) : null;
-    const previousSha = rawObj ? rawObj.sha256 : undefined;
-    const candidateManifest: unknown =
-      options.updateManifest && rawObj ? { ...rawObj, sha256 } : parsedRaw;
+    const assembled = assembleManifest({
+      manifestPath,
+      cwd,
+      manifestOutDir: manifestOutPath ? path.dirname(manifestOutPath) : undefined,
+      bundleOutPath: outPath,
+      sha256,
+      overrideSha256: Boolean(options.updateManifest || manifestOutPath),
+      bundleUrl: options.bundleUrl,
+      version: options.version,
+      releaseDate: options.releaseDate,
+      readmePath: options.readme,
+      changelogPath: options.changelog,
+    });
+    warnings.push(...assembled.warnings);
 
-    const validation = validatePluginManifest(candidateManifest, {
+    const validation = validatePluginManifest(assembled.manifest, {
       allowLocalHttpNetworkAccess: Boolean(options.allowLocalHttp),
     });
     if (!validation.valid || !validation.manifest) {
@@ -297,8 +326,13 @@ export async function packPlugin(options: PackPluginOptions): Promise<PackPlugin
         `SHA-256 mismatch: manifest has ${validation.manifest.sha256}, bundle is ${sha256}`,
       );
     }
-    if (options.updateManifest && previousSha !== sha256) {
-      writeFileAtomic(manifestPath, JSON.stringify(candidateManifest, null, 2) + '\n');
+
+    if (manifestOutPath) {
+      fs.mkdirSync(path.dirname(manifestOutPath), { recursive: true });
+      writeFileAtomic(manifestOutPath, JSON.stringify(validation.manifest, null, 2) + '\n');
+    } else if (options.updateManifest && assembled.rawManifest.sha256 !== sha256) {
+      const updatedSource = { ...assembled.rawManifest, sha256 };
+      writeFileAtomic(manifestPath, JSON.stringify(updatedSource, null, 2) + '\n');
     }
     validatedManifest = validation.manifest;
   }
@@ -306,6 +340,7 @@ export async function packPlugin(options: PackPluginOptions): Promise<PackPlugin
   return {
     outPath,
     ...(resolvedManifestPath ? { manifestPath: resolvedManifestPath } : {}),
+    ...(manifestOutPath ? { manifestOutPath } : {}),
     bytes: bundleBytes.byteLength,
     sha256,
     ...(validatedManifest ? { manifest: validatedManifest } : {}),

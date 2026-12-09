@@ -31,6 +31,8 @@ const ALLOWED_FLAGS_BY_CMD: Record<string, ReadonlySet<string>> = {
     'help',
     'dir',
     'manifest',
+    'readme',
+    'changelog',
     'entry',
     'out',
     'dev-url',
@@ -49,7 +51,13 @@ const ALLOWED_FLAGS_BY_CMD: Record<string, ReadonlySet<string>> = {
     'entry',
     'out',
     'manifest',
+    'manifest-out',
     'update-manifest',
+    'bundle-url',
+    'version',
+    'release-date',
+    'readme',
+    'changelog',
     'print-registry',
     'minify',
     'legal-comments',
@@ -143,6 +151,8 @@ Usage:
 Options for \`oaks dev\`:
   --dir <path>              Plugin directory (default: .)
   --manifest <path>         Manifest path relative to --dir (default: manifest.json)
+  --readme <path>           Markdown file for manifest.readme (auto: sibling PLUGIN_README.md)
+  --changelog <path>        Keep-a-Changelog file for manifest.changelog (auto: sibling CHANGELOG.md)
   --entry <path>            Entry file to watch & rebuild in memory (auto-detected from src/index.*)
   --out <path>              Output bundle path to ignore during watch (default: dist/plugin.js)
   --dev-url <url>           Connect directly to a Vite HMR server (e.g. http://localhost:5174)
@@ -158,8 +168,14 @@ Options for \`oaks dev\`:
 Options for \`oaks pack\`:
   --entry <path>            Plugin entry file (auto-detected from src/index.* if omitted)
   --out <path>              Output bundle path (default: manifest.bundleUrl or dist/plugin.js)
-  --manifest <path>         Manifest path (default: manifest.json)
-  --update-manifest         Stamp computed SHA-256 into manifest.json (atomically after validation)
+  --manifest <path>         Source manifest path (default: manifest.json)
+  --manifest-out <path>     Emit assembled manifest JSON to a separate file (e.g. dist/manifest.json)
+  --update-manifest         Stamp computed SHA-256 into source manifest.json in place
+  --bundle-url <url>        Override manifest.bundleUrl in the emitted manifest (e.g. release URL)
+  --version <ver>           Override manifest.version (fallback: package.json#version)
+  --release-date <date>     Override manifest.releaseDate (YYYY-MM-DD; fallback: latest changelog date)
+  --readme <path>           Markdown file for manifest.readme (auto: sibling PLUGIN_README.md)
+  --changelog <path>        Keep-a-Changelog file for manifest.changelog (auto: sibling CHANGELOG.md)
   --print-registry          Print validated manifest JSON to stdout
   --minify <true|false>     Minify output bundle (default: true)
   --legal-comments <mode>   eof | inline | linked | none | external (default: eof)
@@ -194,7 +210,13 @@ async function main(): Promise<void> {
       entry: strFlag(flags, 'entry'),
       out: strFlag(flags, 'out'),
       manifest: strFlag(flags, 'manifest'),
+      manifestOut: strFlag(flags, 'manifest-out'),
       updateManifest: boolFlag(flags, 'update-manifest', false),
+      bundleUrl: strFlag(flags, 'bundle-url'),
+      version: strFlag(flags, 'version'),
+      releaseDate: strFlag(flags, 'release-date'),
+      readme: strFlag(flags, 'readme'),
+      changelog: strFlag(flags, 'changelog'),
       minify: boolFlag(flags, 'minify', true),
       legalComments: strFlag(flags, 'legal-comments') as LegalCommentsMode | undefined,
       jsx: strFlag(flags, 'jsx') as JsxMode | undefined,
@@ -252,6 +274,8 @@ async function main(): Promise<void> {
     const handle = await startDevServer({
       pluginDir: strFlag(flags, 'dir'),
       manifest: strFlag(flags, 'manifest'),
+      readme: strFlag(flags, 'readme'),
+      changelog: strFlag(flags, 'changelog'),
       entry: strFlag(flags, 'entry'),
       out: strFlag(flags, 'out'),
       devUrl: strFlag(flags, 'dev-url'),
