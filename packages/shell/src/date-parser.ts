@@ -116,6 +116,221 @@ function hasAnyPart(parts: SimpleDateParts | undefined): parts is SimpleDatePart
   );
 }
 
+function parseUnsignedInt(s: string, start: number, end: number, maxDigits: number): number {
+  const count = end - start;
+  if (count <= 0 || count > maxDigits) return -1;
+  let val = 0;
+  for (let i = start; i < end; i++) {
+    const d = s.charCodeAt(i) - 48;
+    if (d < 0 || d > 9) return -1;
+    val = val * 10 + d;
+  }
+  return val;
+}
+
+function parseMonth3(s: string, start: number, end: number): number {
+  if (end - start !== 3) return 0;
+  const c0 = s.charCodeAt(start);
+  const c1 = s.charCodeAt(start + 1);
+  const c2 = s.charCodeAt(start + 2);
+  if (c0 > 122 || c1 > 122 || c2 > 122) return 0;
+  const key = ((c0 | 32) << 16) | ((c1 | 32) << 8) | (c2 | 32);
+  switch (key) {
+    case 0x6a616e:
+      return 1; // jan
+    case 0x666562:
+      return 2; // feb
+    case 0x6d6172:
+      return 3; // mar
+    case 0x617072:
+      return 4; // apr
+    case 0x6d6179:
+      return 5; // may
+    case 0x6a756e:
+      return 6; // jun
+    case 0x6a756c:
+      return 7; // jul
+    case 0x617567:
+      return 8; // aug
+    case 0x736570:
+      return 9; // sep
+    case 0x6f6374:
+      return 10; // oct
+    case 0x6e6f76:
+      return 11; // nov
+    case 0x646563:
+      return 12; // dec
+    default:
+      return 0;
+  }
+}
+
+function parseQualifier3(s: string, start: number, end: number): SimpleDateQualifier | undefined {
+  if (end - start !== 3) return undefined;
+  const c0 = s.charCodeAt(start);
+  const c1 = s.charCodeAt(start + 1);
+  const c2 = s.charCodeAt(start + 2);
+  if (c0 > 122 || c1 > 122 || c2 > 122) return undefined;
+  const key = ((c0 | 32) << 16) | ((c1 | 32) << 8) | (c2 | 32);
+  switch (key) {
+    case 0x616274:
+      return 'about'; // abt
+    case 0x63616c:
+      return 'calculated'; // cal
+    case 0x657374:
+      return 'estimated'; // est
+    case 0x626566:
+      return 'before'; // bef
+    case 0x616674:
+      return 'after'; // aft
+    default:
+      return undefined;
+  }
+}
+
+function isAsciiWs(c: number): boolean {
+  return c === 32 || c === 9 || c === 10 || c === 13 || c === 11 || c === 12;
+}
+
+/**
+ * Allocation-free fast path for common ASCII GEDCOM dates
+ * (e.g. `14 MAY 1892`, `JAN 1900`, `1850`, `ABT 1850`, `BEF 12 MAR 1910`)
+ * and WikiTree ISO dates (`1852-03-14`, `1852-06-00`).
+ * Returns `null` to fall back to the full parser.
+ */
+function parseGedcomDateFast(raw: string): SimpleDate | undefined | null {
+  const len = raw.length;
+
+  // Fast path 1: ISO YYYY-MM-DD (e.g. WikiTree "1852-03-14" or "1852-00-00")
+  if (len === 10 && raw.charCodeAt(4) === 45 && raw.charCodeAt(7) === 45) {
+    const year = parseUnsignedInt(raw, 0, 4, 4);
+    const month = parseUnsignedInt(raw, 5, 7, 2);
+    const day = parseUnsignedInt(raw, 8, 10, 2);
+    if (year >= 0 && month >= 0 && day >= 0) {
+      if (year === 0) return undefined;
+      const out: SimpleDate = { qualifier: 'exact', year, raw };
+      if (month >= 1 && month <= 12) {
+        out.month = month;
+        if (day >= 1 && day <= 31) {
+          out.day = day;
+        }
+      }
+      return out;
+    }
+  }
+
+  // Fast path 2: plain ASCII tokens without @calendar@ escapes or (...) phrases
+  if (raw.indexOf('@') !== -1 || raw.indexOf('(') !== -1) {
+    return null;
+  }
+
+  // Scan up to 4 ASCII tokens; bail to full parser on any non-ASCII char or >4 tokens
+  let s0 = 0;
+  let e0 = 0;
+  let s1 = 0;
+  let e1 = 0;
+  let s2 = 0;
+  let e2 = 0;
+  let s3 = 0;
+  let e3 = 0;
+  let count = 0;
+  let i = 0;
+
+  while (i < len) {
+    while (i < len) {
+      const c = raw.charCodeAt(i);
+      if (c >= 128) return null;
+      if (!isAsciiWs(c)) break;
+      i++;
+    }
+    if (i >= len) break;
+    const tStart = i;
+    while (i < len) {
+      const c = raw.charCodeAt(i);
+      if (c >= 128) return null;
+      if (isAsciiWs(c)) break;
+      i++;
+    }
+    if (count === 0) {
+      s0 = tStart;
+      e0 = i;
+    } else if (count === 1) {
+      s1 = tStart;
+      e1 = i;
+    } else if (count === 2) {
+      s2 = tStart;
+      e2 = i;
+    } else if (count === 3) {
+      s3 = tStart;
+      e3 = i;
+    } else {
+      return null;
+    }
+    count++;
+  }
+
+  if (count === 0) return undefined;
+
+  let qualifier: SimpleDateQualifier = 'exact';
+  let rs0 = s0;
+  let re0 = e0;
+  let rs1 = s1;
+  let re1 = e1;
+  let rs2 = s2;
+  let re2 = e2;
+  let rem = count;
+
+  if (count >= 2) {
+    const q = parseQualifier3(raw, s0, e0);
+    if (q !== undefined) {
+      qualifier = q;
+      rs0 = s1;
+      re0 = e1;
+      rs1 = s2;
+      re1 = e2;
+      rs2 = s3;
+      re2 = e3;
+      rem = count - 1;
+    } else if (count === 4) {
+      return null;
+    }
+  }
+
+  if (rem === 1) {
+    const year = parseUnsignedInt(raw, rs0, re0, 4);
+    if (year > 0) return { qualifier, year, raw };
+    const month = parseMonth3(raw, rs0, re0);
+    if (month > 0) return { qualifier, month, raw };
+    return null;
+  }
+
+  if (rem === 2) {
+    const month0 = parseMonth3(raw, rs0, re0);
+    if (month0 > 0) {
+      const year = parseUnsignedInt(raw, rs1, re1, 4);
+      if (year > 0) return { qualifier, year, month: month0, raw };
+      return null;
+    }
+    const day = parseUnsignedInt(raw, rs0, re0, 2);
+    if (day >= 1 && day <= 31) {
+      const month1 = parseMonth3(raw, rs1, re1);
+      if (month1 > 0) return { qualifier, month: month1, day, raw };
+    }
+    return null;
+  }
+
+  // rem === 3: "<day> <month> <year>"
+  const day = parseUnsignedInt(raw, rs0, re0, 2);
+  if (day >= 1 && day <= 31) {
+    const month = parseMonth3(raw, rs1, re1);
+    if (month > 0) {
+      const year = parseUnsignedInt(raw, rs2, re2, 4);
+      if (year > 0) return { qualifier, year, month, day, raw };
+    }
+  }
+  return null;
+}
+
 /**
  * Parses GEDCOM date strings (and WikiTree ISO dates like `1845-06-00`) into
  * OAKS v1 `SimpleDate` objects.
@@ -124,6 +339,9 @@ export function parseGedcomDateToSimple(rawInput: string | undefined): SimpleDat
   if (!rawInput) return undefined;
   const raw = rawInput.trim();
   if (!raw || raw === '0000-00-00') return undefined;
+
+  const fast = parseGedcomDateFast(raw);
+  if (fast !== null) return fast;
 
   // Strip GEDCOM calendar escape prefixes like `@#DJULIAN@`
   const cleaned = raw.replace(/@#?[^@]*@/g, '').trim();

@@ -63,25 +63,54 @@ export function negotiateFormat(
 // ---------------------------------------------------------------------------
 
 function pointerToId(raw: string | undefined): string {
-  const s = (raw ?? '').trim();
-  if (s.startsWith('@') && s.endsWith('@') && s.length > 2) {
+  if (!raw) return '';
+  const s = raw.trim();
+  const len = s.length;
+  if (len > 2 && s.charCodeAt(0) === 64 && s.charCodeAt(len - 1) === 64) {
     return s.slice(1, -1);
   }
   return s;
 }
 
-function findTag(tree: readonly GedcomRecord[] | undefined, tag: string): GedcomRecord | undefined {
-  return tree?.find((e) => e.tag === tag);
+function extractPointerRef(raw: string | undefined): string | undefined {
+  if (!raw || raw.indexOf('@') === -1) return undefined;
+  const s = raw.trim();
+  const len = s.length;
+  if (
+    len > 2 &&
+    s.charCodeAt(0) === 64 &&
+    s.charCodeAt(len - 1) === 64 &&
+    s.charCodeAt(1) !== 35 &&
+    s.indexOf('@', 1) === len - 1
+  ) {
+    return s.slice(1, -1);
+  }
+  return undefined;
 }
 
-function findTags(tree: readonly GedcomRecord[] | undefined, tag: string): GedcomRecord[] {
-  return tree ? tree.filter((e) => e.tag === tag) : [];
+function pushUniqueId(arr: string[], id: string): void {
+  if (id && id !== 'VOID' && !arr.includes(id)) {
+    arr.push(id);
+  }
+}
+
+function findTag(tree: readonly GedcomRecord[] | undefined, tag: string): GedcomRecord | undefined {
+  if (!tree) return undefined;
+  for (let i = 0; i < tree.length; i++) {
+    if (tree[i]!.tag === tag) return tree[i]!;
+  }
+  return undefined;
 }
 
 function fullRecordText(entry: GedcomRecord | undefined): string {
   if (!entry) return '';
+  const tree = entry.tree;
+  if (!tree || tree.length === 0) {
+    return entry.data ?? '';
+  }
   let text = entry.data ?? '';
-  for (const child of entry.tree ?? []) {
+  for (let i = 0; i < tree.length; i++) {
+    const child = tree[i]!;
     if (child.tag === 'CONC') {
       text += child.data ?? '';
     } else if (child.tag === 'CONT') {
@@ -96,10 +125,14 @@ function valueOf(entry: GedcomRecord | undefined): string {
 }
 
 function parseSex(raw: string | undefined): Sex {
-  const s = (raw ?? '').trim().toUpperCase();
-  if (s === 'M') return 'M';
-  if (s === 'F') return 'F';
-  if (s === 'X') return 'X';
+  if (!raw) return 'U';
+  const s = raw.trim();
+  if (s.length === 1) {
+    const c = s.charCodeAt(0);
+    if (c === 77 || c === 109) return 'M';
+    if (c === 70 || c === 102) return 'F';
+    if (c === 88 || c === 120) return 'X';
+  }
   return 'U';
 }
 
@@ -117,22 +150,75 @@ function parseGedcomCoord(raw: string | undefined): number | undefined {
 
 function parseGedcomName(entry: GedcomRecord): HubName {
   const raw = fullRecordText(entry).trim();
-  const parts = raw.split('/');
-  const slashGiven = parts[0]?.trim() || undefined;
-  const slashSurname = parts.length > 1 ? parts[1]?.trim() || undefined : undefined;
-  const slashSuffix = parts.length > 2 ? parts[2]?.trim() || undefined : undefined;
+  const s1 = raw.indexOf('/');
+  let slashGiven: string | undefined;
+  let slashSurname: string | undefined;
+  let slashSuffix: string | undefined;
+  if (s1 === -1) {
+    slashGiven = raw || undefined;
+  } else {
+    slashGiven = raw.slice(0, s1).trim() || undefined;
+    const s2 = raw.indexOf('/', s1 + 1);
+    if (s2 === -1) {
+      slashSurname = raw.slice(s1 + 1).trim() || undefined;
+    } else {
+      slashSurname = raw.slice(s1 + 1, s2).trim() || undefined;
+      const s3 = raw.indexOf('/', s2 + 1);
+      slashSuffix = (s3 === -1 ? raw.slice(s2 + 1) : raw.slice(s2 + 1, s3)).trim() || undefined;
+    }
+  }
 
-  const prefix = valueOf(findTag(entry.tree, 'NPFX')) || undefined;
-  const given = valueOf(findTag(entry.tree, 'GIVN')) || slashGiven;
-  const nickname = valueOf(findTag(entry.tree, 'NICK')) || undefined;
-  const spfx = valueOf(findTag(entry.tree, 'SPFX')) || undefined;
-  const surnTag = valueOf(findTag(entry.tree, 'SURN')) || slashSurname;
+  let npfxNode: GedcomRecord | undefined;
+  let givnNode: GedcomRecord | undefined;
+  let nickNode: GedcomRecord | undefined;
+  let spfxNode: GedcomRecord | undefined;
+  let surnNode: GedcomRecord | undefined;
+  let nsfxNode: GedcomRecord | undefined;
+  let typeNode: GedcomRecord | undefined;
+
+  const tree = entry.tree;
+  for (let i = 0; i < tree.length; i++) {
+    const child = tree[i]!;
+    switch (child.tag) {
+      case 'NPFX':
+        if (!npfxNode) npfxNode = child;
+        break;
+      case 'GIVN':
+        if (!givnNode) givnNode = child;
+        break;
+      case 'NICK':
+        if (!nickNode) nickNode = child;
+        break;
+      case 'SPFX':
+        if (!spfxNode) spfxNode = child;
+        break;
+      case 'SURN':
+        if (!surnNode) surnNode = child;
+        break;
+      case 'NSFX':
+        if (!nsfxNode) nsfxNode = child;
+        break;
+      case 'TYPE':
+        if (!typeNode) typeNode = child;
+        break;
+    }
+  }
+
+  const prefix = npfxNode ? valueOf(npfxNode) || undefined : undefined;
+  const given = (givnNode ? valueOf(givnNode) : '') || slashGiven;
+  const nickname = nickNode ? valueOf(nickNode) || undefined : undefined;
+  const spfx = spfxNode ? valueOf(spfxNode) || undefined : undefined;
+  const surnTag = (surnNode ? valueOf(surnNode) : '') || slashSurname;
   const surname = spfx && surnTag ? `${spfx} ${surnTag}` : surnTag;
-  const suffix = valueOf(findTag(entry.tree, 'NSFX')) || slashSuffix;
-  const type = valueOf(findTag(entry.tree, 'TYPE')) || undefined;
+  const suffix = (nsfxNode ? valueOf(nsfxNode) : '') || slashSuffix;
+  const type = typeNode ? valueOf(typeNode) || undefined : undefined;
 
-  const fullParts = [prefix, given, surname, suffix].filter(Boolean);
-  const full = fullParts.join(' ').trim() || raw.replace(/\//g, '').trim() || 'Unknown';
+  let full = '';
+  if (prefix) full = prefix;
+  if (given) full = full ? `${full} ${given}` : given;
+  if (surname) full = full ? `${full} ${surname}` : surname;
+  if (suffix) full = full ? `${full} ${suffix}` : suffix;
+  full = full.trim() || raw.replace(/\//g, '').trim() || 'Unknown';
 
   return {
     ...(type ? { type } : {}),
@@ -145,47 +231,16 @@ function parseGedcomName(entry: GedcomRecord): HubName {
   };
 }
 
-const INDI_EVENT_TAGS = new Set([
-  'BIRT',
-  'CHR',
-  'BAPM',
-  'DEAT',
-  'BURI',
-  'CREM',
-  'ADOP',
-  'BARM',
-  'BASM',
-  'BLES',
-  'CONF',
-  'FCOM',
-  'ORDN',
-  'NATU',
-  'EMIG',
-  'IMMI',
-  'CENS',
-  'PROB',
-  'WILL',
-  'GRAD',
-  'RETI',
-  'RESI',
-  'EVEN',
-  'OCCU',
-  'EDUC',
-]);
-
-const FAM_EVENT_TAGS = new Set([
-  'MARR',
-  'MARB',
-  'MARC',
-  'MARL',
-  'MARS',
-  'ENGA',
-  'DIV',
-  'DIVF',
-  'ANUL',
-  'CENS',
-  'EVEN',
-]);
+const INDI_ATTR_TAG_INDEX: Record<string, number> = {
+  TITL: 0,
+  OCCU: 1,
+  FACT: 2,
+  EDUC: 3,
+  RELI: 4,
+  NATI: 5,
+  DSCR: 6,
+  IDNO: 7,
+};
 
 /** Converts a parsed `GedcomData` subgraph into the normalized `HubData` relational model. */
 export function gedcomToHub(data: GedcomData): HubData {
@@ -207,21 +262,43 @@ export function gedcomToHub(data: GedcomData): HubData {
   const lookupMediaIndex = (key: string): string | undefined =>
     key && Object.prototype.hasOwnProperty.call(mediaIndex, key) ? mediaIndex[key] : undefined;
 
-  for (const rec of records) {
+  for (let r = 0; r < records.length; r++) {
+    const rec = records[r]!;
     const id = pointerToId(rec.pointer);
     if (!id || id === 'VOID') continue;
     if (rec.tag === 'NOTE') {
       topNotes.set(id, { id, text: fullRecordText(rec).trim() });
     } else if (rec.tag === 'SOUR') {
-      const title =
-        valueOf(findTag(rec.tree, 'TITL')) ||
-        valueOf(findTag(rec.tree, 'ABBR')) ||
-        rec.data?.trim() ||
-        id;
-      const author = valueOf(findTag(rec.tree, 'AUTH')) || undefined;
-      const publication = valueOf(findTag(rec.tree, 'PUBL')) || undefined;
-      const repoTag = findTag(rec.tree, 'REPO');
-      const repository = repoTag ? valueOf(repoTag) || undefined : undefined;
+      let titlNode: GedcomRecord | undefined;
+      let abbrNode: GedcomRecord | undefined;
+      let authNode: GedcomRecord | undefined;
+      let publNode: GedcomRecord | undefined;
+      let repoNode: GedcomRecord | undefined;
+      const tree = rec.tree;
+      for (let i = 0; i < tree.length; i++) {
+        const child = tree[i]!;
+        switch (child.tag) {
+          case 'TITL':
+            if (!titlNode) titlNode = child;
+            break;
+          case 'ABBR':
+            if (!abbrNode) abbrNode = child;
+            break;
+          case 'AUTH':
+            if (!authNode) authNode = child;
+            break;
+          case 'PUBL':
+            if (!publNode) publNode = child;
+            break;
+          case 'REPO':
+            if (!repoNode) repoNode = child;
+            break;
+        }
+      }
+      const title = valueOf(titlNode) || valueOf(abbrNode) || rec.data?.trim() || id;
+      const author = authNode ? valueOf(authNode) || undefined : undefined;
+      const publication = publNode ? valueOf(publNode) || undefined : undefined;
+      const repository = repoNode ? valueOf(repoNode) || undefined : undefined;
       topSources.set(id, {
         id,
         title,
@@ -231,17 +308,34 @@ export function gedcomToHub(data: GedcomData): HubData {
       });
     } else if (rec.tag === 'OBJE') {
       rawObjeById.set(id, rec);
-      const fileEntry = findTag(rec.tree, 'FILE');
+      let fileEntry: GedcomRecord | undefined;
+      let recTitl: GedcomRecord | undefined;
+      let recForm: GedcomRecord | undefined;
+      const tree = rec.tree;
+      for (let i = 0; i < tree.length; i++) {
+        const child = tree[i]!;
+        switch (child.tag) {
+          case 'FILE':
+            if (!fileEntry) fileEntry = child;
+            break;
+          case 'TITL':
+            if (!recTitl) recTitl = child;
+            break;
+          case 'FORM':
+            if (!recForm) recForm = child;
+            break;
+        }
+      }
       const filePath = valueOf(fileEntry);
       const normalized = filePath.replace(/\\/g, '/').toLowerCase();
       const canonicalMediaId = lookupMediaIndex(normalized) ?? lookupMediaIndex(id) ?? id;
       const title =
-        valueOf(findTag(rec.tree, 'TITL')) ||
-        valueOf(findTag(fileEntry?.tree, 'TITL')) ||
+        valueOf(recTitl) ||
+        (fileEntry ? valueOf(findTag(fileEntry.tree, 'TITL')) : '') ||
         undefined;
       const form =
-        valueOf(findTag(fileEntry?.tree, 'FORM')) ||
-        valueOf(findTag(rec.tree, 'FORM')) ||
+        (fileEntry ? valueOf(findTag(fileEntry.tree, 'FORM')) : '') ||
+        valueOf(recForm) ||
         undefined;
       topMedia.set(canonicalMediaId, {
         id: canonicalMediaId,
@@ -253,11 +347,27 @@ export function gedcomToHub(data: GedcomData): HubData {
   }
 
   const resolvePlace = (placeEntry: GedcomRecord | undefined): HubPlace | undefined => {
+    if (!placeEntry) return undefined;
     const name = valueOf(placeEntry);
     if (!name) return undefined;
-    const mapEntry = findTag(placeEntry?.tree, 'MAP');
-    const lat = parseGedcomCoord(valueOf(findTag(mapEntry?.tree, 'LATI')));
-    const lng = parseGedcomCoord(valueOf(findTag(mapEntry?.tree, 'LONG')));
+    let lat: number | undefined;
+    let lng: number | undefined;
+    const pTree = placeEntry.tree;
+    if (pTree.length > 0) {
+      const mapEntry = findTag(pTree, 'MAP');
+      if (mapEntry) {
+        let latiNode: GedcomRecord | undefined;
+        let longNode: GedcomRecord | undefined;
+        const mTree = mapEntry.tree;
+        for (let i = 0; i < mTree.length; i++) {
+          const sub = mTree[i]!;
+          if (sub.tag === 'LATI' && !latiNode) latiNode = sub;
+          else if (sub.tag === 'LONG' && !longNode) longNode = sub;
+        }
+        lat = parseGedcomCoord(valueOf(latiNode));
+        lng = parseGedcomCoord(valueOf(longNode));
+      }
+    }
     const key = lat !== undefined && lng !== undefined ? `${name}@@${lat},${lng}` : name;
     const existing = placesMap.get(key);
     if (existing) return existing;
@@ -270,12 +380,15 @@ export function gedcomToHub(data: GedcomData): HubData {
     return place;
   };
 
-  const extractNotes = (tree: readonly GedcomRecord[] | undefined): (string | HubNote)[] => {
+  const extractNotesFromList = (
+    noteNodes: readonly GedcomRecord[] | undefined,
+  ): (string | HubNote)[] => {
+    if (!noteNodes || noteNodes.length === 0) return [];
     const out: (string | HubNote)[] = [];
-    for (const noteTag of findTags(tree, 'NOTE')) {
-      const refMatch = /^@([^@#][^@]*)@$/.exec((noteTag.data ?? '').trim());
-      if (refMatch) {
-        const refId = refMatch[1]!;
+    for (let i = 0; i < noteNodes.length; i++) {
+      const noteTag = noteNodes[i]!;
+      const refId = extractPointerRef(noteTag.data);
+      if (refId !== undefined) {
         if (topNotes.has(refId)) {
           out.push(refId);
         }
@@ -291,23 +404,71 @@ export function gedcomToHub(data: GedcomData): HubData {
     return out;
   };
 
-  const extractCitations = (tree: readonly GedcomRecord[] | undefined): HubCitation[] => {
+  const extractCitationsFromList = (
+    sourNodes: readonly GedcomRecord[] | undefined,
+  ): HubCitation[] => {
+    if (!sourNodes || sourNodes.length === 0) return [];
     const out: HubCitation[] = [];
-    for (const sourTag of findTags(tree, 'SOUR')) {
-      const refMatch = /^@([^@#][^@]*)@$/.exec((sourTag.data ?? '').trim());
-      const sourceId = refMatch ? refMatch[1]! : undefined;
-      const page = valueOf(findTag(sourTag.tree, 'PAGE')) || undefined;
-      const dataTag = findTag(sourTag.tree, 'DATA');
-      const dateStr =
-        valueOf(findTag(dataTag?.tree, 'DATE')) || valueOf(findTag(sourTag.tree, 'DATE'));
+    for (let i = 0; i < sourNodes.length; i++) {
+      const sourTag = sourNodes[i]!;
+      const sourceId = extractPointerRef(sourTag.data);
+      let pageNode: GedcomRecord | undefined;
+      let dataNode: GedcomRecord | undefined;
+      let dateNode: GedcomRecord | undefined;
+      let textNode: GedcomRecord | undefined;
+      let quayNode: GedcomRecord | undefined;
+      let noteNodes: GedcomRecord[] | undefined;
+
+      const sTree = sourTag.tree;
+      for (let j = 0; j < sTree.length; j++) {
+        const sub = sTree[j]!;
+        switch (sub.tag) {
+          case 'PAGE':
+            if (!pageNode) pageNode = sub;
+            break;
+          case 'DATA':
+            if (!dataNode) dataNode = sub;
+            break;
+          case 'DATE':
+            if (!dateNode) dateNode = sub;
+            break;
+          case 'TEXT':
+            if (!textNode) textNode = sub;
+            break;
+          case 'QUAY':
+            if (!quayNode) quayNode = sub;
+            break;
+          case 'NOTE':
+            if (!noteNodes) noteNodes = [sub];
+            else noteNodes.push(sub);
+            break;
+        }
+      }
+
+      let dataDateNode: GedcomRecord | undefined;
+      let dataTextNode: GedcomRecord | undefined;
+      if (dataNode) {
+        const dTree = dataNode.tree;
+        for (let j = 0; j < dTree.length; j++) {
+          const sub = dTree[j]!;
+          if (sub.tag === 'DATE' && !dataDateNode) dataDateNode = sub;
+          else if (sub.tag === 'TEXT' && !dataTextNode) dataTextNode = sub;
+        }
+      }
+
+      const page = pageNode ? valueOf(pageNode) || undefined : undefined;
+      const dateStr = valueOf(dataDateNode) || valueOf(dateNode);
       const date = parseGedcomDateToSimple(dateStr);
       const text =
-        valueOf(findTag(dataTag?.tree, 'TEXT')) ||
-        valueOf(findTag(sourTag.tree, 'TEXT')) ||
+        valueOf(dataTextNode) ||
+        valueOf(textNode) ||
         (!sourceId ? fullRecordText(sourTag).trim() || undefined : undefined);
-      const quayStr = valueOf(findTag(sourTag.tree, 'QUAY'));
-      const confidence = /^[0-3]$/.test(quayStr) ? (Number(quayStr) as 0 | 1 | 2 | 3) : undefined;
-      const notes = extractNotes(sourTag.tree);
+      const quayStr = quayNode ? valueOf(quayNode) : '';
+      const confidence =
+        quayStr.length === 1 && quayStr.charCodeAt(0) >= 48 && quayStr.charCodeAt(0) <= 51
+          ? ((quayStr.charCodeAt(0) - 48) as 0 | 1 | 2 | 3)
+          : undefined;
+      const notes = extractNotesFromList(noteNodes);
       const cit: HubCitation = {
         id: nextId('C'),
         ...(sourceId ? { sourceId } : {}),
@@ -323,31 +484,41 @@ export function gedcomToHub(data: GedcomData): HubData {
     return out;
   };
 
-  const extractMediaIds = (tree: readonly GedcomRecord[] | undefined): string[] => {
+  const extractMediaIdsFromList = (objeNodes: readonly GedcomRecord[] | undefined): string[] => {
+    if (!objeNodes || objeNodes.length === 0) return [];
     const ids: string[] = [];
-    for (const objeTag of findTags(tree, 'OBJE')) {
-      const refMatch = /^@([^@#][^@]*)@$/.exec((objeTag.data ?? '').trim());
-      if (refMatch) {
-        const refId = refMatch[1]!;
+    for (let i = 0; i < objeNodes.length; i++) {
+      const objeTag = objeNodes[i]!;
+      const refId = extractPointerRef(objeTag.data);
+      if (refId !== undefined) {
         const rawObje = rawObjeById.get(refId);
-        const filePath = valueOf(findTag(rawObje?.tree, 'FILE'));
+        const filePath = rawObje ? valueOf(findTag(rawObje.tree, 'FILE')) : '';
         const normalized = filePath.replace(/\\/g, '/').toLowerCase();
         const canonical = lookupMediaIndex(normalized) ?? lookupMediaIndex(refId) ?? refId;
         if (!ids.includes(canonical)) ids.push(canonical);
       } else {
-        const fileEntry = findTag(objeTag.tree, 'FILE');
+        let fileEntry: GedcomRecord | undefined;
+        let objeTitl: GedcomRecord | undefined;
+        let objeForm: GedcomRecord | undefined;
+        const oTree = objeTag.tree;
+        for (let j = 0; j < oTree.length; j++) {
+          const sub = oTree[j]!;
+          if (sub.tag === 'FILE' && !fileEntry) fileEntry = sub;
+          else if (sub.tag === 'TITL' && !objeTitl) objeTitl = sub;
+          else if (sub.tag === 'FORM' && !objeForm) objeForm = sub;
+        }
         const filePath = valueOf(fileEntry);
         if (!filePath) continue;
         const normalized = filePath.replace(/\\/g, '/').toLowerCase();
         const canonical = lookupMediaIndex(normalized) ?? filePath;
         if (!topMedia.has(canonical)) {
           const title =
-            valueOf(findTag(objeTag.tree, 'TITL')) ||
-            valueOf(findTag(fileEntry?.tree, 'TITL')) ||
+            valueOf(objeTitl) ||
+            (fileEntry ? valueOf(findTag(fileEntry.tree, 'TITL')) : '') ||
             undefined;
           const form =
-            valueOf(findTag(fileEntry?.tree, 'FORM')) ||
-            valueOf(findTag(objeTag.tree, 'FORM')) ||
+            (fileEntry ? valueOf(findTag(fileEntry.tree, 'FORM')) : '') ||
+            valueOf(objeForm) ||
             undefined;
           topMedia.set(canonical, {
             id: canonical,
@@ -363,15 +534,50 @@ export function gedcomToHub(data: GedcomData): HubData {
   };
 
   const extractEvent = (entry: GedcomRecord): HubEvent | null => {
-    const date = parseGedcomDateToSimple(valueOf(findTag(entry.tree, 'DATE')));
-    const place = resolvePlace(findTag(entry.tree, 'PLAC'));
-    const label = valueOf(findTag(entry.tree, 'TYPE')) || undefined;
+    let dateNode: GedcomRecord | undefined;
+    let placNode: GedcomRecord | undefined;
+    let typeNode: GedcomRecord | undefined;
+    let noteNodes: GedcomRecord[] | undefined;
+    let sourNodes: GedcomRecord[] | undefined;
+    let objeNodes: GedcomRecord[] | undefined;
+
+    const eTree = entry.tree;
+    for (let i = 0; i < eTree.length; i++) {
+      const sub = eTree[i]!;
+      switch (sub.tag) {
+        case 'DATE':
+          if (!dateNode) dateNode = sub;
+          break;
+        case 'PLAC':
+          if (!placNode) placNode = sub;
+          break;
+        case 'TYPE':
+          if (!typeNode) typeNode = sub;
+          break;
+        case 'NOTE':
+          if (!noteNodes) noteNodes = [sub];
+          else noteNodes.push(sub);
+          break;
+        case 'SOUR':
+          if (!sourNodes) sourNodes = [sub];
+          else sourNodes.push(sub);
+          break;
+        case 'OBJE':
+          if (!objeNodes) objeNodes = [sub];
+          else objeNodes.push(sub);
+          break;
+      }
+    }
+
+    const date = dateNode ? parseGedcomDateToSimple(valueOf(dateNode)) : undefined;
+    const place = resolvePlace(placNode);
+    const label = typeNode ? valueOf(typeNode) || undefined : undefined;
     const rawVal = valueOf(entry);
-    const description = rawVal && rawVal.toLowerCase() !== 'y' ? rawVal : undefined;
-    const notes = extractNotes(entry.tree);
-    const citations = extractCitations(entry.tree);
-    const mediaIds = extractMediaIds(entry.tree);
-    const hasConfirmedY = rawVal.toLowerCase() === 'y';
+    const hasConfirmedY = rawVal.length === 1 && (rawVal === 'Y' || rawVal === 'y');
+    const description = rawVal && !hasConfirmedY ? rawVal : undefined;
+    const notes = extractNotesFromList(noteNodes);
+    const citations = extractCitationsFromList(sourNodes);
+    const mediaIds = extractMediaIdsFromList(objeNodes);
 
     if (
       !date &&
@@ -403,72 +609,180 @@ export function gedcomToHub(data: GedcomData): HubData {
   const people: HubPerson[] = [];
   const families: HubFamily[] = [];
 
-  for (const rec of records) {
+  for (let r = 0; r < records.length; r++) {
+    const rec = records[r]!;
     const id = pointerToId(rec.pointer);
     if (!id || id === 'VOID') continue;
 
     if (rec.tag === 'INDI') {
-      const nameTags = findTags(rec.tree, 'NAME');
-      const parsedNames = nameTags.map(parseGedcomName);
-      const primaryName: HubName = parsedNames[0] ?? { full: id };
-      const alternateNames = parsedNames.slice(1);
-      const sex = parseSex(valueOf(findTag(rec.tree, 'SEX')));
+      let nameNodes: GedcomRecord[] | undefined;
+      let sexNode: GedcomRecord | undefined;
+      const parentFamilyIds: string[] = [];
+      const spouseFamilyIds: string[] = [];
+      let eventNodes: GedcomRecord[] | undefined;
+      let attrBuckets: (GedcomRecord[] | undefined)[] | undefined;
+      let wwwNodes: GedcomRecord[] | undefined;
+      let objeNodes: GedcomRecord[] | undefined;
+      let noteNodes: GedcomRecord[] | undefined;
+      let sourNodes: GedcomRecord[] | undefined;
 
-      // Preserve ALL FAMC/FAMS IDs (including unfetched frontier IDs!)
-      const parentFamilyIds = Array.from(
-        new Set(
-          findTags(rec.tree, 'FAMC')
-            .map((t) => pointerToId(t.data))
-            .filter((fid) => fid && fid !== 'VOID'),
-        ),
-      );
-      const spouseFamilyIds = Array.from(
-        new Set(
-          findTags(rec.tree, 'FAMS')
-            .map((t) => pointerToId(t.data))
-            .filter((fid) => fid && fid !== 'VOID'),
-        ),
-      );
+      const tree = rec.tree;
+      for (let i = 0; i < tree.length; i++) {
+        const child = tree[i]!;
+        const tag = child.tag;
+        switch (tag) {
+          case 'NAME':
+            if (!nameNodes) nameNodes = [child];
+            else nameNodes.push(child);
+            break;
+          case 'SEX':
+            if (!sexNode) sexNode = child;
+            break;
+          case 'FAMC':
+            pushUniqueId(parentFamilyIds, pointerToId(child.data));
+            break;
+          case 'FAMS':
+            pushUniqueId(spouseFamilyIds, pointerToId(child.data));
+            break;
+          case 'WWW':
+            if (!wwwNodes) wwwNodes = [child];
+            else wwwNodes.push(child);
+            break;
+          case 'OBJE':
+            if (!objeNodes) objeNodes = [child];
+            else objeNodes.push(child);
+            break;
+          case 'NOTE':
+            if (!noteNodes) noteNodes = [child];
+            else noteNodes.push(child);
+            break;
+          case 'SOUR':
+            if (!sourNodes) sourNodes = [child];
+            else sourNodes.push(child);
+            break;
+          case 'OCCU':
+          case 'EDUC': {
+            if (!eventNodes) eventNodes = [child];
+            else eventNodes.push(child);
+            const bucketIdx = INDI_ATTR_TAG_INDEX[tag]!;
+            if (!attrBuckets) attrBuckets = new Array(8);
+            const bucket = attrBuckets[bucketIdx];
+            if (!bucket) attrBuckets[bucketIdx] = [child];
+            else bucket.push(child);
+            break;
+          }
+          case 'TITL':
+          case 'FACT':
+          case 'RELI':
+          case 'NATI':
+          case 'DSCR':
+          case 'IDNO': {
+            const bucketIdx = INDI_ATTR_TAG_INDEX[tag]!;
+            if (!attrBuckets) attrBuckets = new Array(8);
+            const bucket = attrBuckets[bucketIdx];
+            if (!bucket) attrBuckets[bucketIdx] = [child];
+            else bucket.push(child);
+            break;
+          }
+          case 'BIRT':
+          case 'CHR':
+          case 'BAPM':
+          case 'DEAT':
+          case 'BURI':
+          case 'CREM':
+          case 'ADOP':
+          case 'BARM':
+          case 'BASM':
+          case 'BLES':
+          case 'CONF':
+          case 'FCOM':
+          case 'ORDN':
+          case 'NATU':
+          case 'EMIG':
+          case 'IMMI':
+          case 'CENS':
+          case 'PROB':
+          case 'WILL':
+          case 'GRAD':
+          case 'RETI':
+          case 'RESI':
+          case 'EVEN':
+            if (!eventNodes) eventNodes = [child];
+            else eventNodes.push(child);
+            break;
+        }
+      }
+
+      const primaryName: HubName = nameNodes ? parseGedcomName(nameNodes[0]!) : { full: id };
+      let alternateNames: HubName[] | undefined;
+      if (nameNodes && nameNodes.length > 1) {
+        alternateNames = [];
+        for (let i = 1; i < nameNodes.length; i++) {
+          alternateNames.push(parseGedcomName(nameNodes[i]!));
+        }
+      }
+      const sex = sexNode ? parseSex(valueOf(sexNode)) : 'U';
 
       const events: HubEvent[] = [];
-      for (const child of rec.tree) {
-        if (INDI_EVENT_TAGS.has(child.tag)) {
-          const ev = extractEvent(child);
+      if (eventNodes) {
+        for (let i = 0; i < eventNodes.length; i++) {
+          const ev = extractEvent(eventNodes[i]!);
           if (ev) events.push(ev);
         }
       }
 
-      const attributes: HubAttribute[] = [];
-      for (const tag of ['TITL', 'OCCU', 'FACT', 'EDUC', 'RELI', 'NATI', 'DSCR', 'IDNO']) {
-        for (const attrTag of findTags(rec.tree, tag)) {
-          const val = valueOf(attrTag);
-          if (!val) continue;
-          const subtype = valueOf(findTag(attrTag.tree, 'TYPE'));
-          const notes = extractNotes(attrTag.tree);
-          attributes.push({
-            type: subtype ? `${tag}:${subtype}` : tag,
-            value: val,
-            ...(notes.length > 0 ? { notes } : {}),
-          });
+      let attributes: HubAttribute[] | undefined;
+      if (attrBuckets) {
+        for (let b = 0; b < 8; b++) {
+          const bucket = attrBuckets[b];
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            const attrTag = bucket[i]!;
+            const val = valueOf(attrTag);
+            if (!val) continue;
+            let typeNode: GedcomRecord | undefined;
+            let attrNoteNodes: GedcomRecord[] | undefined;
+            const aTree = attrTag.tree;
+            for (let j = 0; j < aTree.length; j++) {
+              const sub = aTree[j]!;
+              if (sub.tag === 'TYPE' && !typeNode) typeNode = sub;
+              else if (sub.tag === 'NOTE') {
+                if (!attrNoteNodes) attrNoteNodes = [sub];
+                else attrNoteNodes.push(sub);
+              }
+            }
+            const subtype = typeNode ? valueOf(typeNode) : '';
+            const notes = extractNotesFromList(attrNoteNodes);
+            const attr: HubAttribute = {
+              type: subtype ? `${attrTag.tag}:${subtype}` : attrTag.tag,
+              value: val,
+              ...(notes.length > 0 ? { notes } : {}),
+            };
+            if (!attributes) attributes = [attr];
+            else attributes.push(attr);
+          }
         }
       }
 
-      const externalLinks: ExternalLink[] = [];
-      for (const wwwTag of findTags(rec.tree, 'WWW')) {
-        const url = valueOf(wwwTag);
-        if (url && /^https?:\/\//i.test(url)) {
-          externalLinks.push({ url });
+      let externalLinks: ExternalLink[] | undefined;
+      if (wwwNodes) {
+        for (let i = 0; i < wwwNodes.length; i++) {
+          const url = valueOf(wwwNodes[i]!);
+          if (url && /^https?:\/\//i.test(url)) {
+            if (!externalLinks) externalLinks = [{ url }];
+            else externalLinks.push({ url });
+          }
         }
       }
 
-      const mediaIds = extractMediaIds(rec.tree);
-      const notes = extractNotes(rec.tree);
-      const citations = extractCitations(rec.tree);
+      const mediaIds = extractMediaIdsFromList(objeNodes);
+      const notes = extractNotesFromList(noteNodes);
+      const citations = extractCitationsFromList(sourNodes);
 
       people.push({
         id,
         primaryName,
-        ...(alternateNames.length > 0 ? { alternateNames } : {}),
+        ...(alternateNames ? { alternateNames } : {}),
         sex,
         events,
         parentFamilyIds,
@@ -477,24 +791,60 @@ export function gedcomToHub(data: GedcomData): HubData {
         ...(mediaIds[0] ? { primaryMediaId: mediaIds[0] } : {}),
         ...(notes.length > 0 ? { notes } : {}),
         ...(citations.length > 0 ? { citations } : {}),
-        ...(attributes.length > 0 ? { attributes } : {}),
-        ...(externalLinks.length > 0 ? { externalLinks } : {}),
+        ...(attributes ? { attributes } : {}),
+        ...(externalLinks ? { externalLinks } : {}),
       });
     } else if (rec.tag === 'FAM') {
-      const husbs = Array.from(
-        new Set(
-          findTags(rec.tree, 'HUSB')
-            .map((t) => pointerToId(t.data))
-            .filter((pid) => pid && pid !== 'VOID'),
-        ),
-      );
-      const wifes = Array.from(
-        new Set(
-          findTags(rec.tree, 'WIFE')
-            .map((t) => pointerToId(t.data))
-            .filter((pid) => pid && pid !== 'VOID'),
-        ),
-      );
+      const husbs: string[] = [];
+      const wifes: string[] = [];
+      const childIds: string[] = [];
+      let eventNodes: GedcomRecord[] | undefined;
+      let noteNodes: GedcomRecord[] | undefined;
+      let sourNodes: GedcomRecord[] | undefined;
+      let objeNodes: GedcomRecord[] | undefined;
+
+      const tree = rec.tree;
+      for (let i = 0; i < tree.length; i++) {
+        const child = tree[i]!;
+        switch (child.tag) {
+          case 'HUSB':
+            pushUniqueId(husbs, pointerToId(child.data));
+            break;
+          case 'WIFE':
+            pushUniqueId(wifes, pointerToId(child.data));
+            break;
+          case 'CHIL':
+            pushUniqueId(childIds, pointerToId(child.data));
+            break;
+          case 'NOTE':
+            if (!noteNodes) noteNodes = [child];
+            else noteNodes.push(child);
+            break;
+          case 'SOUR':
+            if (!sourNodes) sourNodes = [child];
+            else sourNodes.push(child);
+            break;
+          case 'OBJE':
+            if (!objeNodes) objeNodes = [child];
+            else objeNodes.push(child);
+            break;
+          case 'MARR':
+          case 'MARB':
+          case 'MARC':
+          case 'MARL':
+          case 'MARS':
+          case 'ENGA':
+          case 'DIV':
+          case 'DIVF':
+          case 'ANUL':
+          case 'CENS':
+          case 'EVEN':
+            if (!eventNodes) eventNodes = [child];
+            else eventNodes.push(child);
+            break;
+        }
+      }
+
       let partner1Id: string | undefined;
       let partner2Id: string | undefined;
       if (husbs.length >= 2 && wifes.length === 0) {
@@ -508,25 +858,17 @@ export function gedcomToHub(data: GedcomData): HubData {
         partner2Id = wifes.find((id2) => id2 !== partner1Id);
       }
 
-      const childIds = Array.from(
-        new Set(
-          findTags(rec.tree, 'CHIL')
-            .map((t) => pointerToId(t.data))
-            .filter((pid) => pid && pid !== 'VOID'),
-        ),
-      );
-
       const events: HubEvent[] = [];
-      for (const child of rec.tree) {
-        if (FAM_EVENT_TAGS.has(child.tag)) {
-          const ev = extractEvent(child);
+      if (eventNodes) {
+        for (let i = 0; i < eventNodes.length; i++) {
+          const ev = extractEvent(eventNodes[i]!);
           if (ev) events.push(ev);
         }
       }
 
-      const notes = extractNotes(rec.tree);
-      const citations = extractCitations(rec.tree);
-      const mediaIds = extractMediaIds(rec.tree);
+      const notes = extractNotesFromList(noteNodes);
+      const citations = extractCitationsFromList(sourNodes);
+      const mediaIds = extractMediaIdsFromList(objeNodes);
 
       families.push({
         id,

@@ -4,7 +4,7 @@ import { zipSync, strToU8 } from 'fflate';
 import { describe, expect, it, vi } from 'vitest';
 import type { WikiTreePerson } from '@oaksjs/plugin/types';
 import { convertSubgraph, type DataSource } from '@oaksjs/shell';
-import { GedcomDataSource } from './gedcom-source.js';
+import { GedcomDataSource, parseGedcomRecords } from './gedcom-source.js';
 import { loadGedcomFromUrl, normalizeGedcomUrl } from './gedcom-url-source.js';
 import { LocalTreeStore } from './indexeddb-store.js';
 import { isValidWikiTreeId, WikiTreeDataSource } from './wikitree-source.js';
@@ -517,5 +517,117 @@ describe('GEDZIP (.gdz) extraction, IndexedDB persistence, URL normalization & W
     const photo = await wt.getMedia('wikitree-photo:Kowalski-1');
     expect(photo).toBeNull();
     wt.dispose();
+  });
+});
+
+describe('Streaming GEDCOM AST parser (parseGedcomRecords)', () => {
+  it('populates numeric level on every node and handles BOM, LF, CRLF, and CR line endings', () => {
+    const base = [
+      '0 HEAD',
+      '1 SOUR TestApp',
+      '2 VERS 1.0',
+      '1 CHAR UTF-8',
+      '',
+      '0 @I1@ INDI',
+      '1 NAME Jan /Kowalski/',
+      '2 GIVN Jan',
+      '1 BIRT',
+      '2 DATE 14 MAY 1892',
+      '2 PLAC Kraków',
+      '3 MAP',
+      '4 LATI N50.0647',
+      '4 LONG E19.9450',
+      '1 _CUSTOM_TAG value with @at@ signs',
+      '0 TRLR',
+    ];
+
+    const lf = parseGedcomRecords(base.join('\n'));
+    const crlf = parseGedcomRecords('\uFEFF' + base.join('\r\n'));
+    const cr = parseGedcomRecords(base.join('\r'));
+
+    expect(crlf).toEqual(lf);
+    expect(cr).toEqual(lf);
+
+    expect(lf).toHaveLength(3);
+    expect(lf[0]!.level).toBe(0);
+    expect(lf[0]!.tag).toBe('HEAD');
+    expect(lf[0]!.tree[0]!.level).toBe(1);
+    expect(lf[0]!.tree[0]!.tree[0]!.level).toBe(2);
+
+    const indi = lf[1]!;
+    expect(indi.level).toBe(0);
+    expect(indi.pointer).toBe('@I1@');
+    expect(indi.tag).toBe('INDI');
+
+    const birt = indi.tree.find((n) => n.tag === 'BIRT')!;
+    const plac = birt.tree.find((n) => n.tag === 'PLAC')!;
+    const map = plac.tree[0]!;
+    expect(birt.level).toBe(1);
+    expect(plac.level).toBe(2);
+    expect(map.level).toBe(3);
+    expect(map.tree[0]!.level).toBe(4);
+    expect(map.tree[0]!.data).toBe('N50.0647');
+    expect(indi.tree.find((n) => n.tag === '_CUSTOM_TAG')?.data).toBe('value with @at@ signs');
+  });
+
+  it('handles leading/Unicode whitespace, CONC/CONT, multi-level jumps, empty input, and rejects invalid headers', () => {
+    const tricky = [
+      '  0 HEAD',
+      '0 @I1@ INDI',
+      '1 NAME  \u00A0Jan /Kowalski/',
+      '1 NOTE First line',
+      '2 CONT Second line',
+      '2 CONC   continued',
+      '3 JUMPED_LEVEL deep',
+      '1 SEX M',
+      '0 TRLR',
+    ].join('\r\n');
+
+    const records = parseGedcomRecords(tricky);
+    expect(records).toHaveLength(3);
+    const indi = records[1]!;
+    expect(indi.tree[0]!.data).toBe('Jan /Kowalski/');
+    const note = indi.tree[1]!;
+    expect(note.tag).toBe('NOTE');
+    expect(note.tree.map((c) => [c.level, c.tag, c.data])).toEqual([
+      [2, 'CONT', 'Second line'],
+      [2, 'CONC', 'continued'],
+    ]);
+    expect(note.tree[1]!.tree).toEqual([
+      { level: 3, pointer: '', tag: 'JUMPED_LEVEL', data: 'deep', tree: [] },
+    ]);
+    expect(indi.tree[2]).toEqual({ level: 1, pointer: '', tag: 'SEX', data: 'M', tree: [] });
+
+    expect(parseGedcomRecords('')).toEqual([]);
+    expect(parseGedcomRecords('  \r\n\t\n ')).toEqual([]);
+    expect(() => parseGedcomRecords('not a gedcom file')).toThrow(/Invalid GEDCOM/);
+    expect(() => parseGedcomRecords('1 NAME Missing Level Zero')).toThrow(/Invalid GEDCOM/);
+  });
+
+  it('keeps first-tag-wins semantics and HUSB-before-WIFE partner ordering in GedcomDataSource', () => {
+    const ged = [
+      '0 HEAD',
+      '0 @I1@ INDI',
+      '1 NAME First /Name/',
+      '1 NAME Second /Name/',
+      '1 BIRT',
+      '2 DATE 1900',
+      '2 PLAC',
+      '2 PLAC ShouldNotOverrideFirstEmptyPlac',
+      '0 @I2@ INDI',
+      '1 NAME Spouse /Two/',
+      '0 @F1@ FAM',
+      '1 WIFE @I2@',
+      '1 HUSB @I1@',
+      '0 TRLR',
+    ].join('\n');
+
+    const ds = new GedcomDataSource({ id: 'edge', label: 'Edge', gedcomText: ged });
+    const candidates = ds.getSearchablePeople();
+    const i1 = candidates.find((c) => c.id === 'I1')!;
+    expect(i1.name).toBe('First Name');
+    expect(i1.birthYear).toBe(1900);
+    expect(i1.birthPlace).toBeUndefined();
+    ds.dispose();
   });
 });
