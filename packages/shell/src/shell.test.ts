@@ -135,6 +135,26 @@ describe('Date parser & Hub-and-Spoke converters', () => {
       month: 6,
     });
     expect(parseGedcomDateToSimple('0000-00-00')).toBeUndefined();
+    expect(parseGedcomDateToSimple('0000-05-12')).toBeUndefined();
+    expect(parseGedcomDateToSimple('14\u00A0MAY 1892')).toMatchObject({
+      qualifier: 'exact',
+      year: 1892,
+      month: 5,
+      day: 14,
+    });
+    expect(parseGedcomDateToSimple('BEF 14 MAY 1892')).toMatchObject({
+      qualifier: 'before',
+      year: 1892,
+      month: 5,
+      day: 14,
+    });
+    expect(parseGedcomDateToSimple('EST 14 MAY')).toMatchObject({
+      qualifier: 'estimated',
+      month: 5,
+      day: 14,
+    });
+    expect(parseGedcomDateToSimple('0')).toEqual({ raw: '0' });
+    expect(parseGedcomDateToSimple('32 DEC 2020')).toEqual({ raw: '32 DEC 2020' });
   });
 
   it('converts GEDCOM AST -> Hub (preserving MAP coords, notes, sources, WWW, frontiers) -> Simple', () => {

@@ -1,5 +1,4 @@
 import { unzipSync } from 'fflate';
-import { parse as parseGedcomRaw } from 'parse-gedcom';
 import type {
   GedcomData,
   GedcomRecord,
@@ -16,6 +15,9 @@ import {
   type MediaAsset,
   type SearchCandidate,
 } from '@oaksjs/shell';
+import { parseGedcomRecords } from './gedcom-parser.js';
+
+export { parseGedcomRecords };
 
 /** Decoded GEDCOM text and any bundled media files extracted from a `.ged` or `.gdz` archive. */
 export interface ExtractedGedcomPayload {
@@ -104,50 +106,47 @@ export function extractGedcomOrGedzip(
   };
 }
 
+/** Strips `@...@` GEDCOM xref delimiters (64 = '@') from a pointer string. */
 function pointerToId(raw: string | undefined): string {
-  const s = (raw ?? '').trim();
-  if (s.startsWith('@') && s.endsWith('@') && s.length > 2) {
+  if (!raw) return '';
+  const s = raw.trim();
+  const len = s.length;
+  if (len > 2 && s.charCodeAt(0) === 64 && s.charCodeAt(len - 1) === 64) {
     return s.slice(1, -1);
   }
   return s;
 }
 
+/** Appends a non-empty, non-`VOID` ID if not already present (avoids Set allocation for small arrays). */
+function pushUnique(arr: string[], id: string): void {
+  if (id && id !== 'VOID' && !arr.includes(id)) {
+    arr.push(id);
+  }
+}
+
 function findTag(tree: readonly GedcomRecord[] | undefined, tag: string): GedcomRecord | undefined {
-  return tree?.find((e) => e.tag === tag);
+  if (!tree) return undefined;
+  for (let i = 0; i < tree.length; i++) {
+    if (tree[i]!.tag === tag) return tree[i]!;
+  }
+  return undefined;
 }
 
-function findTags(tree: readonly GedcomRecord[] | undefined, tag: string): GedcomRecord[] {
-  return tree ? tree.filter((e) => e.tag === tag) : [];
-}
-
+/** Returns a record's trimmed value with any `CONC`/`CONT` continuation children applied. */
 function fullValue(entry: GedcomRecord | undefined): string {
   if (!entry) return '';
+  const tree = entry.tree;
+  // Fast path: most leaf tags (DATE, PLAC, NAME, FILE) have no CONC/CONT children
+  if (!tree || tree.length === 0) {
+    return (entry.data ?? '').trim();
+  }
   let text = entry.data ?? '';
-  for (const child of entry.tree ?? []) {
+  for (let i = 0; i < tree.length; i++) {
+    const child = tree[i]!;
     if (child.tag === 'CONC') text += child.data ?? '';
     else if (child.tag === 'CONT') text += `\n${child.data ?? ''}`;
   }
   return text.trim();
-}
-
-/** Parses a GEDCOM string into level-0 `GedcomRecord` AST nodes, throwing on invalid input. */
-export function parseGedcomRecords(gedcomText: string): GedcomRecord[] {
-  const normalized = (gedcomText.startsWith('\uFEFF') ? gedcomText.slice(1) : gedcomText).replace(
-    /\r\n?/g,
-    '\n',
-  );
-  const firstLine = normalized.split('\n').find((l) => l.trim() !== '');
-  if (
-    firstLine !== undefined &&
-    !/^\s*0 (?:@[^@]+@ )?[A-Za-z_][A-Za-z0-9_]*(?:\s|$)/.test(firstLine)
-  ) {
-    throw new Error('Invalid GEDCOM: expected level-0 record such as "0 HEAD"');
-  }
-  const parsed = parseGedcomRaw(normalized) as GedcomRecord[];
-  if (firstLine !== undefined && parsed.length === 0) {
-    throw new Error('Invalid GEDCOM: parser produced no records');
-  }
-  return parsed;
 }
 
 interface IndexedPerson {
@@ -255,43 +254,77 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
       }
     }
 
-    // Index all top-level records
-    for (const rec of this.records) {
+    // Index all top-level records in a single pass per record
+    for (let r = 0; r < this.records.length; r++) {
+      const rec = this.records[r]!;
       const id = pointerToId(rec.pointer);
       if (!id || id === 'VOID') continue;
       if (rec.tag === 'INDI') {
-        const famc = Array.from(
-          new Set(
-            findTags(rec.tree, 'FAMC')
-              .map((t) => pointerToId(t.data))
-              .filter((fid) => fid && fid !== 'VOID'),
-          ),
-        );
-        const fams = Array.from(
-          new Set(
-            findTags(rec.tree, 'FAMS')
-              .map((t) => pointerToId(t.data))
-              .filter((fid) => fid && fid !== 'VOID'),
-          ),
-        );
-        const webLinks = findTags(rec.tree, 'WWW')
-          .map((t) => fullValue(t))
-          .filter((u) => /^https?:\/\//i.test(u));
+        const famc: string[] = [];
+        const fams: string[] = [];
+        const webLinks: string[] = [];
+        let nameEntry: GedcomRecord | undefined;
+        let birthEv: GedcomRecord | undefined;
+        let deathEv: GedcomRecord | undefined;
 
-        const nameEntry = findTag(rec.tree, 'NAME');
+        const tree = rec.tree;
+        for (let i = 0; i < tree.length; i++) {
+          const child = tree[i]!;
+          switch (child.tag) {
+            case 'FAMC':
+              pushUnique(famc, pointerToId(child.data));
+              break;
+            case 'FAMS':
+              pushUnique(fams, pointerToId(child.data));
+              break;
+            case 'WWW': {
+              const u = fullValue(child);
+              if (/^https?:\/\//i.test(u)) webLinks.push(u);
+              break;
+            }
+            // First-tag-wins for primary NAME, BIRT, and DEAT (matches `findTag` semantics)
+            case 'NAME':
+              if (!nameEntry) nameEntry = child;
+              break;
+            case 'BIRT':
+              if (!birthEv) birthEv = child;
+              break;
+            case 'DEAT':
+              if (!deathEv) deathEv = child;
+              break;
+            case 'OBJE': {
+              // Index inline OBJE records with remote HTTP(S) FILE URLs
+              const rawFile = fullValue(findTag(child.tree, 'FILE'));
+              if (rawFile) this.registerRemoteMedia(rawFile, rawFile);
+              break;
+            }
+          }
+        }
+
         const rawName = fullValue(nameEntry);
         const displayName = rawName.replace(/\//g, '').replace(/\s+/g, ' ').trim() || id;
-        const birthEv = findTag(rec.tree, 'BIRT');
-        const deathEv = findTag(rec.tree, 'DEAT');
-        const birthDate = parseGedcomDateToSimple(fullValue(findTag(birthEv?.tree, 'DATE')));
-        const deathDate = parseGedcomDateToSimple(fullValue(findTag(deathEv?.tree, 'DATE')));
-        const birthPlace = fullValue(findTag(birthEv?.tree, 'PLAC')) || undefined;
 
-        // Index any inline OBJE records with remote HTTP(S) FILE URLs
-        for (const objeTag of findTags(rec.tree, 'OBJE')) {
-          const rawFile = fullValue(findTag(objeTag.tree, 'FILE'));
-          if (rawFile) this.registerRemoteMedia(rawFile, rawFile);
+        // First-tag-wins for DATE/PLAC even if the first occurrence is empty
+        let birthDateEntry: GedcomRecord | undefined;
+        let birthPlacEntry: GedcomRecord | undefined;
+        if (birthEv) {
+          const bTree = birthEv.tree;
+          for (let i = 0; i < bTree.length; i++) {
+            const sub = bTree[i]!;
+            if (sub.tag === 'DATE' && !birthDateEntry) {
+              birthDateEntry = sub;
+            } else if (sub.tag === 'PLAC' && !birthPlacEntry) {
+              birthPlacEntry = sub;
+            }
+          }
         }
+        const birthDate = birthDateEntry
+          ? parseGedcomDateToSimple(fullValue(birthDateEntry))
+          : undefined;
+        const birthPlace = birthPlacEntry ? fullValue(birthPlacEntry) || undefined : undefined;
+        const deathDate = deathEv
+          ? parseGedcomDateToSimple(fullValue(findTag(deathEv.tree, 'DATE')))
+          : undefined;
 
         this.persons.set(id, {
           id,
@@ -309,15 +342,35 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
           },
         });
       } else if (rec.tag === 'FAM') {
-        const partners = Array.from(
-          new Set([
-            ...findTags(rec.tree, 'HUSB').map((t) => pointerToId(t.data)),
-            ...findTags(rec.tree, 'WIFE').map((t) => pointerToId(t.data)),
-          ]).values(),
-        ).filter((pid) => pid && pid !== 'VOID');
-        const children = Array.from(
-          new Set(findTags(rec.tree, 'CHIL').map((t) => pointerToId(t.data))),
-        ).filter((pid) => pid && pid !== 'VOID');
+        const partners: string[] = [];
+        // Buffer WIFE pointers so partners always keep HUSB-before-WIFE order regardless of file order
+        let wifes: string[] | undefined;
+        const children: string[] = [];
+        const tree = rec.tree;
+        for (let i = 0; i < tree.length; i++) {
+          const child = tree[i]!;
+          switch (child.tag) {
+            case 'HUSB':
+              pushUnique(partners, pointerToId(child.data));
+              break;
+            case 'WIFE': {
+              const wid = pointerToId(child.data);
+              if (wid && wid !== 'VOID') {
+                if (!wifes) wifes = [wid];
+                else if (!wifes.includes(wid)) wifes.push(wid);
+              }
+              break;
+            }
+            case 'CHIL':
+              pushUnique(children, pointerToId(child.data));
+              break;
+          }
+        }
+        if (wifes) {
+          for (let i = 0; i < wifes.length; i++) {
+            pushUnique(partners, wifes[i]!);
+          }
+        }
         this.families.set(id, { id, record: rec, partners, children });
       } else if (rec.tag === 'NOTE' || rec.tag === 'SOUR' || rec.tag === 'OBJE') {
         this.sharedRecords.set(id, rec);
@@ -723,13 +776,28 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
     const out: GedcomRecord[] = [];
     const referencedShared = new Set<string>();
 
+    // Allocation-free equivalent of `/^@([^@#][^@]*)@$/` (excludes `@#...` calendar escapes)
     const collectRefs = (rec: GedcomRecord) => {
-      const m = /^@([^@#][^@]*)@$/.exec((rec.data ?? '').trim());
-      if (m && this.sharedRecords.has(m[1]!)) {
-        referencedShared.add(m[1]!);
+      const raw = rec.data;
+      if (raw && raw.indexOf('@') !== -1) {
+        const trimmed = raw.trim();
+        const tLen = trimmed.length;
+        if (
+          tLen > 2 &&
+          trimmed.charCodeAt(0) === 64 && // leading '@'
+          trimmed.charCodeAt(tLen - 1) === 64 && // trailing '@'
+          trimmed.charCodeAt(1) !== 35 && // not '@#...'
+          trimmed.indexOf('@', 1) === tLen - 1 // no internal '@'
+        ) {
+          const refId = trimmed.slice(1, -1);
+          if (this.sharedRecords.has(refId)) {
+            referencedShared.add(refId);
+          }
+        }
       }
-      for (const child of rec.tree) {
-        collectRefs(child);
+      const tree = rec.tree;
+      for (let i = 0; i < tree.length; i++) {
+        collectRefs(tree[i]!);
       }
     };
 
