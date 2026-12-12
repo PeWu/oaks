@@ -1,9 +1,14 @@
 import type { GedcomRecord } from '@oaksjs/plugin/types';
 
+// Every non-empty GEDCOM file must start with a level-0 record (e.g. `0 HEAD`).
 const FIRST_LINE_RE = /^\s*0 (?:@[^@]+@ )?[A-Za-z_][A-Za-z0-9_]*(?:\s|$)/;
 // Fallback regex matching `parse-gedcom` for unusual/non-standard lines.
 const LINE_RE = /\s*(0|[1-9]+[0-9]*) (@[^@]+@ |)([A-Za-z0-9_]+)( [^\n\r]*|)/;
 
+/**
+ * Matches non-ASCII ECMAScript `\s` whitespace code points (CR/LF are already
+ * consumed as line delimiters).
+ */
 function isUnicodeWhitespace(c: number): boolean {
   return (
     c === 0x00a0 ||
@@ -30,6 +35,10 @@ function isTagChar(c: number): boolean {
 /**
  * Interns the most common 3- and 4-character ASCII GEDCOM tags without
  * allocating a sliced substring for each line.
+ *
+ * Packs ASCII bytes big-endian into a 32-bit int so V8 compiles the `switch`
+ * to a jump table. Because `isTagChar` restricts inputs to `<= 0x7A`, the
+ * high bit is always 0 and left-shifting never sign-extends.
  */
 function internTag(src: string, start: number, end: number): string {
   const len = end - start;
@@ -187,12 +196,17 @@ function internTag(src: string, start: number, end: number): string {
  */
 export function parseGedcomRecords(gedcomText: string): GedcomRecord[] {
   const len = gedcomText.length;
+  // Skip leading UTF-8 BOM in place without copying the input string
   let pos = len > 0 && gedcomText.charCodeAt(0) === 0xfeff ? 1 : 0;
 
+  // Track next CR and LF positions to scan LF, CRLF, CR, and mixed line endings
+  // via SIMD `indexOf` without allocating a `.replace()` copy or `.split()` array
   let nextCr = gedcomText.indexOf('\r', pos);
   let nextNl = gedcomText.indexOf('\n', pos);
 
   const records: GedcomRecord[] = [];
+  // Active ancestor path with strictly increasing `.level` values (`stack[0..stackLen-1]`).
+  // Avoids attaching/deleting temporary `.up` pointers that force V8 dictionary mode.
   const stack: GedcomRecord[] = [];
   let stackLen = 0;
   let sawNonEmptyLine = false;
@@ -204,13 +218,16 @@ export function parseGedcomRecords(gedcomText: string): GedcomRecord[] {
     if (nextCr !== -1 && (nextNl === -1 || nextCr < nextNl)) {
       lineEnd = nextCr;
       if (nextCr + 1 === nextNl) {
+        // CRLF pair: advance past both characters
         nextPos = nextNl + 1;
         nextNl = gedcomText.indexOf('\n', nextPos);
       } else {
+        // Standalone CR
         nextPos = nextCr + 1;
       }
       nextCr = gedcomText.indexOf('\r', nextPos);
     } else if (nextNl !== -1) {
+      // Standalone LF
       lineEnd = nextNl;
       nextPos = nextNl + 1;
       nextNl = gedcomText.indexOf('\n', nextPos);
@@ -222,7 +239,7 @@ export function parseGedcomRecords(gedcomText: string): GedcomRecord[] {
     const lineStart = pos;
     pos = nextPos;
 
-    // Skip leading whitespace on the line
+    // Skip leading horizontal whitespace (' ', '\t', '\v', '\f', or Unicode \s)
     let i = lineStart;
     while (i < lineEnd) {
       const c = gedcomText.charCodeAt(i);
@@ -243,7 +260,8 @@ export function parseGedcomRecords(gedcomText: string): GedcomRecord[] {
       }
     }
 
-    // Fast path for standard GEDCOM lines: `<level> [@ptr@ ]<TAG>[ <data>]`
+    // Fast path for standard GEDCOM lines: `<level> [@ptr@ ]<TAG>[ <data>]`.
+    // Any non-standard syntax resets `level = -1` to fall back to `LINE_RE`.
     let level = -1;
     let pointer = '';
     let tag = '';
@@ -251,11 +269,11 @@ export function parseGedcomRecords(gedcomText: string): GedcomRecord[] {
 
     const c0 = gedcomText.charCodeAt(i);
     if (c0 === 48) {
-      // '0'
+      // '0' (no leading zeros allowed on multi-digit levels)
       level = 0;
       i++;
     } else if (c0 >= 49 && c0 <= 57) {
-      // '1'..'9'
+      // '1'..'9' followed by any number of digits
       level = c0 - 48;
       i++;
       while (i < lineEnd) {
@@ -272,7 +290,7 @@ export function parseGedcomRecords(gedcomText: string): GedcomRecord[] {
     if (level !== -1 && i < lineEnd && gedcomText.charCodeAt(i) === 32) {
       i++; // single delimiter space after level
 
-      // Optional @pointer@ followed by space
+      // Optional `@pointer@` (64 = '@') followed by space
       if (i < lineEnd && gedcomText.charCodeAt(i) === 64) {
         const closeAt = gedcomText.indexOf('@', i + 1);
         if (closeAt > i + 1 && closeAt + 1 < lineEnd && gedcomText.charCodeAt(closeAt + 1) === 32) {
@@ -329,6 +347,7 @@ export function parseGedcomRecords(gedcomText: string): GedcomRecord[] {
       data = m[4]!.trimStart();
     }
 
+    // Keep monomorphic property shape on every node (no later `delete` mutations)
     const node: GedcomRecord = { level, pointer, tag, data, tree: [] };
 
     if (level === 0) {
@@ -336,6 +355,8 @@ export function parseGedcomRecords(gedcomText: string): GedcomRecord[] {
       stack[0] = node;
       stackLen = 1;
     } else {
+      // Unwind ancestors until the top of the stack has a strictly lower level;
+      // this also handles non-contiguous level jumps (e.g. 0 -> 2 -> 1).
       while (stackLen > 0 && stack[stackLen - 1]!.level >= level) {
         stackLen--;
       }

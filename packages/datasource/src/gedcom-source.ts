@@ -106,6 +106,7 @@ export function extractGedcomOrGedzip(
   };
 }
 
+/** Strips `@...@` GEDCOM xref delimiters (64 = '@') from a pointer string. */
 function pointerToId(raw: string | undefined): string {
   if (!raw) return '';
   const s = raw.trim();
@@ -116,6 +117,7 @@ function pointerToId(raw: string | undefined): string {
   return s;
 }
 
+/** Appends a non-empty, non-`VOID` ID if not already present (avoids Set allocation for small arrays). */
 function pushUnique(arr: string[], id: string): void {
   if (id && id !== 'VOID' && !arr.includes(id)) {
     arr.push(id);
@@ -130,9 +132,11 @@ function findTag(tree: readonly GedcomRecord[] | undefined, tag: string): Gedcom
   return undefined;
 }
 
+/** Returns a record's trimmed value with any `CONC`/`CONT` continuation children applied. */
 function fullValue(entry: GedcomRecord | undefined): string {
   if (!entry) return '';
   const tree = entry.tree;
+  // Fast path: most leaf tags (DATE, PLAC, NAME, FILE) have no CONC/CONT children
   if (!tree || tree.length === 0) {
     return (entry.data ?? '').trim();
   }
@@ -278,6 +282,7 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
               if (/^https?:\/\//i.test(u)) webLinks.push(u);
               break;
             }
+            // First-tag-wins for primary NAME, BIRT, and DEAT (matches `findTag` semantics)
             case 'NAME':
               if (!nameEntry) nameEntry = child;
               break;
@@ -288,6 +293,7 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
               if (!deathEv) deathEv = child;
               break;
             case 'OBJE': {
+              // Index inline OBJE records with remote HTTP(S) FILE URLs
               const rawFile = fullValue(findTag(child.tree, 'FILE'));
               if (rawFile) this.registerRemoteMedia(rawFile, rawFile);
               break;
@@ -298,6 +304,7 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
         const rawName = fullValue(nameEntry);
         const displayName = rawName.replace(/\//g, '').replace(/\s+/g, ' ').trim() || id;
 
+        // First-tag-wins for DATE/PLAC even if the first occurrence is empty
         let birthDateEntry: GedcomRecord | undefined;
         let birthPlacEntry: GedcomRecord | undefined;
         if (birthEv) {
@@ -336,6 +343,7 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
         });
       } else if (rec.tag === 'FAM') {
         const partners: string[] = [];
+        // Buffer WIFE pointers so partners always keep HUSB-before-WIFE order regardless of file order
         let wifes: string[] | undefined;
         const children: string[] = [];
         const tree = rec.tree;
@@ -768,6 +776,7 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
     const out: GedcomRecord[] = [];
     const referencedShared = new Set<string>();
 
+    // Allocation-free equivalent of `/^@([^@#][^@]*)@$/` (excludes `@#...` calendar escapes)
     const collectRefs = (rec: GedcomRecord) => {
       const raw = rec.data;
       if (raw && raw.indexOf('@') !== -1) {
@@ -775,10 +784,10 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
         const tLen = trimmed.length;
         if (
           tLen > 2 &&
-          trimmed.charCodeAt(0) === 64 &&
-          trimmed.charCodeAt(tLen - 1) === 64 &&
-          trimmed.charCodeAt(1) !== 35 && // not @#...
-          trimmed.indexOf('@', 1) === tLen - 1
+          trimmed.charCodeAt(0) === 64 && // leading '@'
+          trimmed.charCodeAt(tLen - 1) === 64 && // trailing '@'
+          trimmed.charCodeAt(1) !== 35 && // not '@#...'
+          trimmed.indexOf('@', 1) === tLen - 1 // no internal '@'
         ) {
           const refId = trimmed.slice(1, -1);
           if (this.sharedRecords.has(refId)) {

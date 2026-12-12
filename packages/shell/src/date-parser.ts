@@ -116,23 +116,29 @@ function hasAnyPart(parts: SimpleDateParts | undefined): parts is SimpleDatePart
   );
 }
 
+/** Parses 1..`maxDigits` ASCII digits in `s[start..end)` without slicing, or returns `-1`. */
 function parseUnsignedInt(s: string, start: number, end: number, maxDigits: number): number {
   const count = end - start;
   if (count <= 0 || count > maxDigits) return -1;
   let val = 0;
   for (let i = start; i < end; i++) {
-    const d = s.charCodeAt(i) - 48;
+    const d = s.charCodeAt(i) - 48; // '0'
     if (d < 0 || d > 9) return -1;
     val = val * 10 + d;
   }
   return val;
 }
 
+/**
+ * Matches a 3-letter ASCII month abbreviation (case-insensitive) in `s[start..end)`
+ * by folding A-Z to a-z via `| 32` and packing all 3 bytes into a 24-bit switch key.
+ */
 function parseMonth3(s: string, start: number, end: number): number {
   if (end - start !== 3) return 0;
   const c0 = s.charCodeAt(start);
   const c1 = s.charCodeAt(start + 1);
   const c2 = s.charCodeAt(start + 2);
+  // Guard prevents non-ASCII chars from overflowing into adjacent packed byte lanes
   if (c0 > 122 || c1 > 122 || c2 > 122) return 0;
   const key = ((c0 | 32) << 16) | ((c1 | 32) << 8) | (c2 | 32);
   switch (key) {
@@ -165,6 +171,11 @@ function parseMonth3(s: string, start: number, end: number): number {
   }
 }
 
+/**
+ * Matches single-date 3-letter GEDCOM qualifiers (`ABT`, `CAL`, `EST`, `BEF`, `AFT`).
+ * Range keywords (`BET`, `FROM`, `TO`) intentionally return `undefined` so they fall
+ * through to the full range parser.
+ */
 function parseQualifier3(s: string, start: number, end: number): SimpleDateQualifier | undefined {
   if (end - start !== 3) return undefined;
   const c0 = s.charCodeAt(start);
@@ -189,6 +200,7 @@ function parseQualifier3(s: string, start: number, end: number): SimpleDateQuali
 }
 
 function isAsciiWs(c: number): boolean {
+  // ' ', '\t', '\n', '\r', '\v', '\f'
   return c === 32 || c === 9 || c === 10 || c === 13 || c === 11 || c === 12;
 }
 
@@ -196,12 +208,16 @@ function isAsciiWs(c: number): boolean {
  * Allocation-free fast path for common ASCII GEDCOM dates
  * (e.g. `14 MAY 1892`, `JAN 1900`, `1850`, `ABT 1850`, `BEF 12 MAR 1910`)
  * and WikiTree ISO dates (`1852-03-14`, `1852-06-00`).
- * Returns `null` to fall back to the full parser.
+ *
+ * Return contract:
+ * - `SimpleDate`: parsed date
+ * - `undefined`: empty input or zero-year ISO date (`0000-MM-DD`)
+ * - `null`: unhandled syntax (ranges, calendar escapes, parens, Unicode whitespace) — fall back to full parser
  */
 function parseGedcomDateFast(raw: string): SimpleDate | undefined | null {
   const len = raw.length;
 
-  // Fast path 1: ISO YYYY-MM-DD (e.g. WikiTree "1852-03-14" or "1852-00-00")
+  // Fast path 1: ISO `YYYY-MM-DD` (45 = '-', e.g. WikiTree "1852-03-14" or "1852-06-00")
   if (len === 10 && raw.charCodeAt(4) === 45 && raw.charCodeAt(7) === 45) {
     const year = parseUnsignedInt(raw, 0, 4, 4);
     const month = parseUnsignedInt(raw, 5, 7, 2);
@@ -224,7 +240,8 @@ function parseGedcomDateFast(raw: string): SimpleDate | undefined | null {
     return null;
   }
 
-  // Scan up to 4 ASCII tokens; bail to full parser on any non-ASCII char or >4 tokens
+  // Scan up to 4 ASCII token slices into scalar locals (avoiding `split()` array allocation).
+  // Any non-ASCII char (>= 128) bails out so Unicode whitespace matches `/\s+/` in the full parser.
   let s0 = 0;
   let e0 = 0;
   let s1 = 0;
@@ -280,6 +297,7 @@ function parseGedcomDateFast(raw: string): SimpleDate | undefined | null {
   let re2 = e2;
   let rem = count;
 
+  // Strip an optional leading 3-letter qualifier, leaving 1..3 date tokens
   if (count >= 2) {
     const q = parseQualifier3(raw, s0, e0);
     if (q !== undefined) {
@@ -292,10 +310,12 @@ function parseGedcomDateFast(raw: string): SimpleDate | undefined | null {
       re2 = e3;
       rem = count - 1;
     } else if (count === 4) {
+      // 4 tokens without a recognized 3-letter qualifier (e.g. "BET 1820 AND 1825")
       return null;
     }
   }
 
+  // rem === 1: "<year>" or "<month>"
   if (rem === 1) {
     const year = parseUnsignedInt(raw, rs0, re0, 4);
     if (year > 0) return { qualifier, year, raw };
@@ -304,6 +324,7 @@ function parseGedcomDateFast(raw: string): SimpleDate | undefined | null {
     return null;
   }
 
+  // rem === 2: "<month> <year>" or "<day> <month>"
   if (rem === 2) {
     const month0 = parseMonth3(raw, rs0, re0);
     if (month0 > 0) {

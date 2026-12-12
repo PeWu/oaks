@@ -62,6 +62,7 @@ export function negotiateFormat(
 // GEDCOM AST -> Hub Converter
 // ---------------------------------------------------------------------------
 
+/** Strips `@...@` GEDCOM xref delimiters (64 = '@') from a pointer string. */
 function pointerToId(raw: string | undefined): string {
   if (!raw) return '';
   const s = raw.trim();
@@ -72,22 +73,27 @@ function pointerToId(raw: string | undefined): string {
   return s;
 }
 
+/**
+ * Allocation-free equivalent of `/^@([^@#][^@]*)@$/`: extracts the ID from a
+ * GEDCOM cross-reference pointer while rejecting `@#...` calendar escapes.
+ */
 function extractPointerRef(raw: string | undefined): string | undefined {
   if (!raw || raw.indexOf('@') === -1) return undefined;
   const s = raw.trim();
   const len = s.length;
   if (
     len > 2 &&
-    s.charCodeAt(0) === 64 &&
-    s.charCodeAt(len - 1) === 64 &&
-    s.charCodeAt(1) !== 35 &&
-    s.indexOf('@', 1) === len - 1
+    s.charCodeAt(0) === 64 && // leading '@'
+    s.charCodeAt(len - 1) === 64 && // trailing '@'
+    s.charCodeAt(1) !== 35 && // not '@#...'
+    s.indexOf('@', 1) === len - 1 // no internal '@'
   ) {
     return s.slice(1, -1);
   }
   return undefined;
 }
 
+/** Appends a non-empty, non-`VOID` ID if not already present (avoids Set allocation for small arrays). */
 function pushUniqueId(arr: string[], id: string): void {
   if (id && id !== 'VOID' && !arr.includes(id)) {
     arr.push(id);
@@ -102,6 +108,7 @@ function findTag(tree: readonly GedcomRecord[] | undefined, tag: string): Gedcom
   return undefined;
 }
 
+/** Joins a record's value with any `CONC` (inline) / `CONT` (newline) continuation children. */
 function fullRecordText(entry: GedcomRecord | undefined): string {
   if (!entry) return '';
   const tree = entry.tree;
@@ -129,9 +136,9 @@ function parseSex(raw: string | undefined): Sex {
   const s = raw.trim();
   if (s.length === 1) {
     const c = s.charCodeAt(0);
-    if (c === 77 || c === 109) return 'M';
-    if (c === 70 || c === 102) return 'F';
-    if (c === 88 || c === 120) return 'X';
+    if (c === 77 || c === 109) return 'M'; // 'M' / 'm'
+    if (c === 70 || c === 102) return 'F'; // 'F' / 'f'
+    if (c === 88 || c === 120) return 'X'; // 'X' / 'x'
   }
   return 'U';
 }
@@ -149,6 +156,7 @@ function parseGedcomCoord(raw: string | undefined): number | undefined {
 }
 
 function parseGedcomName(entry: GedcomRecord): HubName {
+  // Parse `Given /Surname/ Suffix` via `indexOf` (avoids `split('/')` array allocation)
   const raw = fullRecordText(entry).trim();
   const s1 = raw.indexOf('/');
   let slashGiven: string | undefined;
@@ -168,6 +176,7 @@ function parseGedcomName(entry: GedcomRecord): HubName {
     }
   }
 
+  // Structured NAME subtags override slash-parsed pieces when present (first-tag-wins)
   let npfxNode: GedcomRecord | undefined;
   let givnNode: GedcomRecord | undefined;
   let nickNode: GedcomRecord | undefined;
@@ -231,6 +240,10 @@ function parseGedcomName(entry: GedcomRecord): HubName {
   };
 }
 
+/**
+ * Fixed output-order buckets for individual attribute tags so a single pass over
+ * `INDI.tree` preserves canonical attribute grouping without rescanning per tag.
+ */
 const INDI_ATTR_TAG_INDEX: Record<string, number> = {
   TITL: 0,
   OCCU: 1,
@@ -262,6 +275,7 @@ export function gedcomToHub(data: GedcomData): HubData {
   const lookupMediaIndex = (key: string): string | undefined =>
     key && Object.prototype.hasOwnProperty.call(mediaIndex, key) ? mediaIndex[key] : undefined;
 
+  // Pass 1: index top-level shared NOTE, SOUR, and OBJE records so Pass 2 can resolve @ref@ links
   for (let r = 0; r < records.length; r++) {
     const rec = records[r]!;
     const id = pointerToId(rec.pointer);
@@ -463,6 +477,7 @@ export function gedcomToHub(data: GedcomData): HubData {
         valueOf(dataTextNode) ||
         valueOf(textNode) ||
         (!sourceId ? fullRecordText(sourTag).trim() || undefined : undefined);
+      // GEDCOM QUAY confidence is a single digit '0'..'3' (ASCII 48..51)
       const quayStr = quayNode ? valueOf(quayNode) : '';
       const confidence =
         quayStr.length === 1 && quayStr.charCodeAt(0) >= 48 && quayStr.charCodeAt(0) <= 51
@@ -609,6 +624,9 @@ export function gedcomToHub(data: GedcomData): HubData {
   const people: HubPerson[] = [];
   const families: HubFamily[] = [];
 
+  // Pass 2: convert INDI and FAM records; each record's children are partitioned in a single
+  // switch pass and processed in fixed order (events -> attributes -> media -> notes -> citations)
+  // to preserve deterministic sequential IDs (`nextId`).
   for (let r = 0; r < records.length; r++) {
     const rec = records[r]!;
     const id = pointerToId(rec.pointer);
@@ -638,6 +656,7 @@ export function gedcomToHub(data: GedcomData): HubData {
           case 'SEX':
             if (!sexNode) sexNode = child;
             break;
+          // Preserve ALL FAMC/FAMS IDs (including unfetched frontier IDs)
           case 'FAMC':
             pushUniqueId(parentFamilyIds, pointerToId(child.data));
             break;
@@ -660,6 +679,7 @@ export function gedcomToHub(data: GedcomData): HubData {
             if (!sourNodes) sourNodes = [child];
             else sourNodes.push(child);
             break;
+          // OCCU and EDUC are emitted both as dated/located events and as Hub attributes
           case 'OCCU':
           case 'EDUC': {
             if (!eventNodes) eventNodes = [child];
