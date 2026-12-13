@@ -1,5 +1,13 @@
 # @oaksjs/datasource
 
+## 0.2.1
+
+### Patch Changes
+
+- Replace `parse-gedcom` with a zero-dependency single-pass streaming GEDCOM AST parser and add allocation-free ASCII date parsing fast paths.
+- Updated dependencies
+  - @oaksjs/shell@0.2.1
+
 ## 0.1.1
 
 ### Patch Changes

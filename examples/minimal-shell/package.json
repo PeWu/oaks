@@ -1,6 +1,6 @@
 {
   "name": "minimal-shell",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
@@ -11,8 +11,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@oaksjs/datasource": "^0.1.0",
-    "@oaksjs/shell": "^0.1.0"
+    "@oaksjs/datasource": "^0.2.1",
+    "@oaksjs/shell": "^0.2.1"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

@@ -12,16 +12,16 @@ importers:
         specifier: ^2.29.4
         version: 2.31.1(@types/node@22.20.5)
       '@oaksjs/datasource':
-        specifier: ^0.1.0
+        specifier: ^0.2.1
         version: link:packages/datasource
       '@oaksjs/devtools':
-        specifier: ^0.2.0
+        specifier: ^0.2.1
         version: link:packages/devtools
       '@oaksjs/plugin':
         specifier: ^0.1.0
         version: link:packages/plugin
       '@oaksjs/shell':
-        specifier: ^0.1.0
+        specifier: ^0.2.1
         version: link:packages/shell
       '@playwright/test':
         specifier: 1.58.2
@@ -86,10 +86,10 @@ importers:
   examples/minimal-shell:
     dependencies:
       '@oaksjs/datasource':
-        specifier: ^0.1.0
+        specifier: ^0.2.1
         version: link:../../packages/datasource
       '@oaksjs/shell':
-        specifier: ^0.1.0
+        specifier: ^0.2.1
         version: link:../../packages/shell
     devDependencies:
       '@types/node':
@@ -108,7 +108,7 @@ importers:
         specifier: ^0.1.1
         version: link:../plugin
       '@oaksjs/shell':
-        specifier: ^0.1.1
+        specifier: ^0.2.1
         version: link:../shell
       fflate:
         specifier: ^0.8.2
@@ -127,13 +127,13 @@ importers:
   packages/devtools:
     dependencies:
       '@oaksjs/datasource':
-        specifier: ^0.1.1
+        specifier: ^0.2.1
         version: link:../datasource
       '@oaksjs/plugin':
         specifier: ^0.1.1
         version: link:../plugin
       '@oaksjs/shell':
-        specifier: ^0.1.1
+        specifier: ^0.2.1
         version: link:../shell
       esbuild:
         specifier: ^0.25.4
