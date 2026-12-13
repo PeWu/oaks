@@ -518,6 +518,99 @@ describe('GEDZIP (.gdz) extraction, IndexedDB persistence, URL normalization & W
     expect(photo).toBeNull();
     wt.dispose();
   });
+
+  it('includes children and siblings in getPeople from flat WikiTree action=getPeople responses without nested Children/Siblings arrays', async () => {
+    // Mirrors real WikiTree action=getPeople response for Sagtyński-1 (no nested Children/Siblings fields)
+    const flatPeople: Record<string, WikiTreePerson> = {
+      '16670016': {
+        Id: 16670016,
+        Name: 'Sagtyński-1',
+        FirstName: 'Aleksander',
+        LastNameAtBirth: 'Sagtyński',
+        Gender: 'Male',
+        Father: 0,
+        Mother: 0,
+        Spouses: [{ Id: 16670026, Name: 'Michałowska-3', FirstName: 'Julianna', Gender: 'Female' }],
+      },
+      '16670026': {
+        Id: 16670026,
+        Name: 'Michałowska-3',
+        FirstName: 'Julianna',
+        LastNameAtBirth: 'Michałowska',
+        Gender: 'Female',
+        Father: 0,
+        Mother: 0,
+        Spouses: [{ Id: 16670016, Name: 'Sagtyński-1', FirstName: 'Aleksander', Gender: 'Male' }],
+      },
+      '16669979': {
+        Id: 16669979,
+        Name: 'Sagtyńska-1',
+        FirstName: 'Salomea',
+        LastNameAtBirth: 'Sagtyńska',
+        Gender: 'Female',
+        Father: 16670016,
+        Mother: 16670026,
+      },
+      '16669980': {
+        Id: 16669980,
+        Name: 'Sagtyński-2',
+        FirstName: 'Jan',
+        LastNameAtBirth: 'Sagtyński',
+        Gender: 'Male',
+        Father: 16670016,
+        Mother: 16670026,
+      },
+    };
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify([{ people: flatPeople }]), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+
+    const wt = new WikiTreeDataSource({
+      rootWikiTreeId: 'Sagtyński-1',
+      onWikiTreeDomain: true,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    const parentRes = await wt.getPeople({
+      ids: ['Sagtyński-1'],
+      depth: 1,
+      includeParents: true,
+      includeSpouses: true,
+      includeChildren: true,
+      includeSiblings: true,
+    });
+    const parentNames = parentRes.data.people.map((p) => p.Name);
+    expect(parentNames).toContain('Sagtyński-1');
+    expect(parentNames).toContain('Michałowska-3');
+    expect(parentNames).toContain('Sagtyńska-1');
+    expect(parentNames).toContain('Sagtyński-2');
+
+    // Sibling lookup from child's perspective via shared Father/Mother IDs
+    const childRes = await wt.getPeople({
+      ids: ['Sagtyńska-1'],
+      depth: 1,
+      includeParents: true,
+      includeSiblings: true,
+    });
+    const childNames = childRes.data.people.map((p) => p.Name);
+    expect(childNames).toContain('Sagtyńska-1');
+    expect(childNames).toContain('Sagtyński-1');
+    expect(childNames).toContain('Michałowska-3');
+    expect(childNames).toContain('Sagtyński-2');
+
+    // Hub conversion links children under the parents' spouse family
+    const hub = convertSubgraph(parentRes, 'hub');
+    const father = hub.data.people.find((p) => p.id === 'Sagtyński-1')!;
+    const spouseFam = hub.data.families.find((f) => father.spouseFamilyIds.includes(f.id))!;
+    expect(spouseFam.childIds).toContain('Sagtyńska-1');
+    expect(spouseFam.childIds).toContain('Sagtyński-2');
+
+    wt.dispose();
+  });
 });
 
 describe('Streaming GEDCOM AST parser (parseGedcomRecords)', () => {

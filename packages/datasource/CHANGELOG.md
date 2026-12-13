@@ -1,5 +1,11 @@
 # @oaksjs/datasource
 
+## 0.2.2
+
+### Patch Changes
+
+- Include children and siblings in `WikiTreeDataSource.getPeople()` from flat WikiTree `action=getPeople` responses by indexing profiles on `Father`/`Mother` numeric IDs.
+
 ## 0.2.1
 
 ### Patch Changes

@@ -1,6 +1,6 @@
 {
   "name": "@oaksjs/datasource",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "OAKS v1 built-in DataSources: GEDCOM/GEDZIP (.gdz) parser, IndexedDB persistence, GEDCOM URL loader, and Public WikiTree client",
   "type": "module",
   "license": "Apache-2.0",

@@ -339,6 +339,30 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
       return this.wrapData(Array.from(collected.values()), false);
     }
 
+    // Index known profiles by numeric Father/Mother ID because WikiTree `action=getPeople`
+    // returns a flat `people` map without nested `Children`/`Siblings` arrays.
+    const byParentNumId = new Map<number, WikiTreePerson[]>();
+    const indexByParent = (people: Iterable<WikiTreePerson>) => {
+      for (const candidate of people) {
+        if (!candidate?.Name) continue;
+        if (candidate.Father) {
+          const arr = byParentNumId.get(candidate.Father) ?? [];
+          if (!arr.some((x) => x.Name === candidate.Name)) {
+            arr.push(candidate);
+            byParentNumId.set(candidate.Father, arr);
+          }
+        }
+        if (candidate.Mother) {
+          const arr = byParentNumId.get(candidate.Mother) ?? [];
+          if (!arr.some((x) => x.Name === candidate.Name)) {
+            arr.push(candidate);
+            byParentNumId.set(candidate.Mother, arr);
+          }
+        }
+      }
+    };
+    indexByParent(this.profileCache.values());
+
     // Filter step-1 expansion strictly to enabled relation flags
     const result = new Map<string, WikiTreePerson>();
     let currentLayer = new Set<string>();
@@ -384,15 +408,29 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
         }
         if (params.includeChildren) {
           for (const ch of normalizeCollection(p.Children)) addNeighbor(ch);
+          if (p.Id) {
+            for (const ch of byParentNumId.get(p.Id) ?? []) addNeighbor(ch);
+          }
         }
         if (params.includeSiblings) {
           for (const sib of normalizeCollection(p.Siblings)) addNeighbor(sib);
+          if (p.Father) {
+            for (const sib of byParentNumId.get(p.Father) ?? []) {
+              if (sib.Name !== p.Name) addNeighbor(sib);
+            }
+          }
+          if (p.Mother) {
+            for (const sib of byParentNumId.get(p.Mother) ?? []) {
+              if (sib.Name !== p.Name) addNeighbor(sib);
+            }
+          }
         }
       }
 
       if (missingKeys.length > 0) {
         const fetched = await this.fetchPeopleApi(missingKeys, { nuclear: '1' }, options?.signal);
         for (const p of fetched) result.set(p.Name, p);
+        indexByParent(fetched);
       }
       currentLayer = nextLayer;
     }
