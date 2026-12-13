@@ -966,7 +966,9 @@ export function wikitreeToHub(data: WikiTreeData): HubData {
 
   const keyForNumericId = (numId: number | undefined): string | undefined => {
     if (!numId || numId === 0) return undefined;
-    return idToKey.get(numId) ?? `WT#${numId}`;
+    // Only resolve IDs known in this subgraph; synthesizing `WT#<numId>` placeholders
+    // creates ghost families whose IDs diverge from real Name-based families when merged.
+    return idToKey.get(numId);
   };
 
   // Synthesize first-class families cleanly from parents, spouses, and children

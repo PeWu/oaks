@@ -267,6 +267,42 @@ describe('Date parser & Hub-and-Spoke converters', () => {
     );
   });
 
+  it('does not synthesize placeholder WT# parent families when parents are absent from subgraph', () => {
+    const descendantsOnly: WikiTreeData = {
+      people: [
+        {
+          Id: 8271020,
+          Name: 'Skłodowska-2',
+          FirstName: 'Maria',
+          LastNameAtBirth: 'Skłodowska',
+          Gender: 'Female',
+          Father: 11388975,
+          Mother: 8278692,
+          Spouses: {
+            '8278287': { Id: 8278287, Name: 'Curie-28', FirstName: 'Pierre', Gender: 'Male' },
+          },
+        },
+        {
+          Id: 8278287,
+          Name: 'Curie-28',
+          FirstName: 'Pierre',
+          LastNameAtBirth: 'Curie',
+          Gender: 'Male',
+          Father: 8278316,
+          Mother: 8278587,
+        },
+      ],
+    };
+    const simple = convertSubgraph(
+      { format: 'wikitree', data: descendantsOnly, complete: false },
+      'simple',
+    );
+    expect(simple.data.individuals.find((i) => i.id === 'Skłodowska-2')?.famc).toEqual([]);
+    expect(simple.data.families.some((f) => f.id.includes('WT#'))).toBe(false);
+    expect(simple.data.families).toHaveLength(1);
+    expect(simple.data.families[0]?.id).toBe('WTFAM:Curie-28+Skłodowska-2');
+  });
+
   it('negotiates direct passthrough first, then highest-priority convertible format', () => {
     expect(negotiateFormat('gedcom', ['gedcom', 'simple'])).toBe('gedcom');
     expect(negotiateFormat('wikitree', ['gedcom', 'wikitree'])).toBe('wikitree');
