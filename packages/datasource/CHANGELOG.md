@@ -1,5 +1,11 @@
 # @oaksjs/datasource
 
+## 0.2.3
+
+### Patch Changes
+
+- Handle redacted private and invalid/missing WikiTree profiles cleanly in `WikiTreeDataSource.validateRoot()` with structured error codes (`PRIVATE_PROFILE`, `NOT_FOUND`), and filter nameless redacted stubs out of `fetchPeopleApi()`.
+
 ## 0.2.2
 
 ### Patch Changes
