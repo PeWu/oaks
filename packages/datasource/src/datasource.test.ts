@@ -611,6 +611,105 @@ describe('GEDZIP (.gdz) extraction, IndexedDB persistence, URL normalization & W
 
     wt.dispose();
   });
+
+  it('throws PRIVATE_PROFILE on validateRoot when WikiTree returns a redacted private stub without Name', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify([
+            {
+              status: '',
+              resultByKey: { 'Hartenthaler-1': { Id: 3072007 } },
+              people: {
+                '-1': {
+                  Id: -1,
+                  Privacy: 20,
+                  Privacy_IsPrivate: true,
+                  Privacy_IsPublic: false,
+                  Privacy_IsOpen: false,
+                  Privacy_IsAtLeastPublic: false,
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+
+    const wt = new WikiTreeDataSource({
+      rootWikiTreeId: 'Hartenthaler-1',
+      onWikiTreeDomain: true,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    await expect(wt.validateRoot()).rejects.toMatchObject({
+      code: 'PRIVATE_PROFILE',
+      message: expect.stringMatching(/private/i),
+    });
+    wt.dispose();
+  });
+
+  it('throws NOT_FOUND on validateRoot when WikiTree reports an invalid/non-existent profile', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify([
+            {
+              status: '',
+              resultByKey: {
+                'NonExistent-999999': { status: 'Invalid profile', Id: null },
+              },
+              people: [],
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+
+    const wt = new WikiTreeDataSource({
+      rootWikiTreeId: 'NonExistent-999999',
+      onWikiTreeDomain: true,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    await expect(wt.validateRoot()).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: expect.stringMatching(/not found/i),
+    });
+    wt.dispose();
+  });
+
+  it('filters out redacted private relative stubs from getPeople responses', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify([
+            {
+              people: {
+                '1': mockWikiTreeDb['Kowalski-1'],
+                '-1': {
+                  Id: -1,
+                  Privacy: 20,
+                  Privacy_IsPrivate: true,
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+
+    const wt = new WikiTreeDataSource({
+      rootWikiTreeId: 'Kowalski-1',
+      onWikiTreeDomain: true,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    const res = await wt.getPeople({ ids: ['Kowalski-1'], depth: 1, includeParents: true });
+    expect(res.data.people.every((p) => Boolean(p.Name))).toBe(true);
+    expect(res.data.people.map((p) => p.Name)).toEqual(['Kowalski-1', 'Kowalski-2', 'Nowak-3']);
+    wt.dispose();
+  });
 });
 
 describe('Streaming GEDCOM AST parser (parseGedcomRecords)', () => {
