@@ -95,6 +95,33 @@ function normalizeCollection(
   return Array.isArray(col) ? col : Object.values(col);
 }
 
+type RawWikiTreePerson = Partial<WikiTreePerson> & {
+  Privacy_IsPrivate?: boolean;
+  Privacy_IsAtLeastPublic?: boolean;
+};
+
+interface WikiTreeResultByKeyEntry {
+  Id?: number | null;
+  status?: string;
+}
+
+interface WikiTreeGetPeopleResponse {
+  people?: Record<string, RawWikiTreePerson> | RawWikiTreePerson[];
+  resultByKey?: Record<string, WikiTreeResultByKeyEntry>;
+}
+
+/** Error codes attached to errors thrown by `WikiTreeDataSource`. */
+export type WikiTreeErrorCode = 'RATE_LIMITED' | 'PRIVATE_PROFILE' | 'NOT_FOUND';
+
+function createWikiTreeError(
+  message: string,
+  code: WikiTreeErrorCode,
+): Error & { code: WikiTreeErrorCode } {
+  const err = new Error(message) as Error & { code: WikiTreeErrorCode };
+  err.code = code;
+  return err;
+}
+
 /**
  * Public WikiTree DataSource adapter with:
  * - Starting `wikitreeId` validation
@@ -157,13 +184,48 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
 
   /** Verifies that the configured starting profile exists and is accessible. */
   async validateRoot(signal?: AbortSignal): Promise<WikiTreePerson> {
-    const res = await this.fetchPeopleApi([this.rootWikiTreeId], {}, signal);
+    const { people, rawPeople, resultByKey } = await this.fetchPeopleApiRaw(
+      [this.rootWikiTreeId],
+      {},
+      signal,
+    );
+    const targetLower = this.rootWikiTreeId.toLowerCase();
     const root =
-      res.find((p) => p.Name.toLowerCase() === this.rootWikiTreeId.toLowerCase()) ?? res[0];
-    if (!root) {
-      throw new Error(`WikiTree profile "${this.rootWikiTreeId}" was not found or is private`);
+      people.find((p) => p.Name.toLowerCase() === targetLower) ??
+      people.find((p) => Boolean(p?.Name));
+    if (root) {
+      return root;
     }
-    return root;
+
+    const keyEntry = resultByKey
+      ? Object.entries(resultByKey).find(([k]) => k.toLowerCase() === targetLower)?.[1]
+      : undefined;
+    const isExplicitlyInvalid =
+      keyEntry?.Id === null ||
+      (typeof keyEntry?.status === 'string' && /invalid/i.test(keyEntry.status));
+    const hasPrivateStub = rawPeople.some(
+      (p) =>
+        p &&
+        (p.Privacy_IsPrivate === true ||
+          p.Privacy_IsAtLeastPublic === false ||
+          (typeof p.Id === 'number' && p.Id < 0) ||
+          !p.Name),
+    );
+    const existsButRedacted =
+      !isExplicitlyInvalid &&
+      ((typeof keyEntry?.Id === 'number' && keyEntry.Id > 0) || hasPrivateStub);
+
+    if (existsButRedacted) {
+      throw createWikiTreeError(
+        `WikiTree profile "${this.rootWikiTreeId}" is private and cannot be opened`,
+        'PRIVATE_PROFILE',
+      );
+    }
+
+    throw createWikiTreeError(
+      `WikiTree profile "${this.rootWikiTreeId}" was not found`,
+      'NOT_FOUND',
+    );
   }
 
   getSourceInfo(): SourceInfo {
@@ -265,13 +327,17 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
     }
   }
 
-  private async fetchPeopleApi(
+  private async fetchPeopleApiRaw(
     keys: string[],
     extra: Record<string, string>,
     signal?: AbortSignal,
-  ): Promise<WikiTreePerson[]> {
+  ): Promise<{
+    people: WikiTreePerson[];
+    rawPeople: RawWikiTreePerson[];
+    resultByKey?: Record<string, WikiTreeResultByKeyEntry>;
+  }> {
     const uniqueKeys = Array.from(new Set(keys.filter(Boolean)));
-    if (uniqueKeys.length === 0) return [];
+    if (uniqueKeys.length === 0) return { people: [], rawPeople: [] };
     const json = (await this.callApi(
       {
         action: 'getPeople',
@@ -280,22 +346,34 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
         ...extra,
       },
       signal,
-    )) as Array<{ people?: Record<string, WikiTreePerson> | WikiTreePerson[] }>;
+    )) as WikiTreeGetPeopleResponse | WikiTreeGetPeopleResponse[];
 
-    const container = Array.isArray(json)
-      ? json[0]
-      : (json as { people?: Record<string, WikiTreePerson> });
-    const rawPeople = container?.people;
-    const list: WikiTreePerson[] = Array.isArray(rawPeople)
-      ? rawPeople
-      : rawPeople && typeof rawPeople === 'object'
-        ? Object.values(rawPeople)
+    const container = Array.isArray(json) ? json[0] : json;
+    const rawPeopleField = container?.people;
+    const rawPeople: RawWikiTreePerson[] = Array.isArray(rawPeopleField)
+      ? rawPeopleField
+      : rawPeopleField && typeof rawPeopleField === 'object'
+        ? Object.values(rawPeopleField)
         : [];
 
-    for (const p of list) {
+    const people = rawPeople.filter((p): p is WikiTreePerson => Boolean(p?.Name));
+    for (const p of people) {
       this.cachePerson(p);
     }
-    return list;
+    return {
+      people,
+      rawPeople,
+      resultByKey: container?.resultByKey,
+    };
+  }
+
+  private async fetchPeopleApi(
+    keys: string[],
+    extra: Record<string, string>,
+    signal?: AbortSignal,
+  ): Promise<WikiTreePerson[]> {
+    const { people } = await this.fetchPeopleApiRaw(keys, extra, signal);
+    return people;
   }
 
   async getPeople(
