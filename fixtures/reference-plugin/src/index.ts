@@ -32,7 +32,7 @@ const STRINGS = {
     partialBanner: 'Wyświetlanie częściowego zbioru danych (źródło zdalne).',
     workerOk: 'Worker OK',
     selectBtn: 'Wybierz',
-    rootBtn: 'Ustaw jako korzeń',
+    rootBtn: 'Pokaż drzewo dla tej osoby',
     linkBtn: 'Otwórz profil',
     testCancelBtn: 'Test anulowania',
     testWorkerBtn: 'Test Workera',
