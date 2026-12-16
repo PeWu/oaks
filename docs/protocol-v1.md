@@ -58,6 +58,7 @@ When a manifest is fetched from a URL (via `PluginBundleLoader.fetchManifest(man
 | `repositoryUrl` | `string` (`https://...`) | Source repository URL |
 | `previewImage` | `string` | Thumbnail (`https://...`, relative path, or `data:image/...` URI). Shells MUST render inside `<img>` only (never `<object>`/`<iframe>`) |
 | `readme` | `string` (1–8000 chars) | Markdown-formatted description (shells MUST render safely without raw HTML injection) |
+| `locales` | `Record<string, { title?: string; description?: string; readme?: string }>` (max 50) | Optional localized overrides for `title`, `description`, and `readme`, keyed by BCP-47 language tag (e.g. `"pl"`, `"pt-BR"`). Shells resolve exact match → base language → top-level defaults via `resolveLocalizedManifestMetadata` |
 | `screenshots` | `{ url: string; caption?: string }[]` (max 12) | Sample screenshots (`url` must be `https://...`, relative path, or `data:image/...`; `caption` max 160 chars) |
 | `changelog` | `{ version: string; date?: string; changes: string[] }[]` (max 30) | Release history (`version` 1–40 chars; `date` is `YYYY-MM-DD`; 1–30 `changes` per release, max 300 chars each) |
 
