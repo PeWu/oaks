@@ -52,6 +52,14 @@ export interface PluginChangelogEntry {
   changes: string[];
 }
 
+/** Optional localized overrides for human-readable catalog metadata, keyed by BCP-47 language tag. */
+export interface PluginManifestLocale {
+  title?: string;
+  description?: string;
+  /** Optional localized Markdown README/about text (rendered safely without raw HTML). */
+  readme?: string;
+}
+
 /** Static `manifest.json` metadata validated by the shell before fetching or running any plugin code. */
 export interface PluginManifest {
   id: string;
@@ -67,6 +75,8 @@ export interface PluginManifest {
   previewImage?: string;
   /** Optional Markdown-formatted README/about text (rendered safely without raw HTML). */
   readme?: string;
+  /** Optional localized overrides for `title`, `description`, and `readme`, keyed by BCP-47 language tag (e.g. `"pl"`, `"pt-BR"`). */
+  locales?: Record<string, PluginManifestLocale>;
   /** Optional sample screenshots shown in the visualization's About modal. */
   screenshots?: PluginScreenshot[];
   /** Optional release history (newest first). */

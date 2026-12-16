@@ -102,7 +102,7 @@ npm install -D @oaksjs/devtools typescript
 - Alternatively, if you commit a complete `manifest.json` directly, `oaks pack --update-manifest` stamps `sha256` in place.
 - Leave `networkAccess: []` unless your plugin genuinely requires external HTTPS origins (e.g. map tiles). Every origin in `networkAccess` must be a strict `https://host[:port]` with no wildcards or paths, and shells will prompt users for explicit approval before loading it.
 - **Choosing a format:** Prefer `supportedFormats: ["simple"]` for trees, fan charts, pedigree lists, and cards. Use `["hub"]` when you need places with `{ lat, lng }` coordinates, citations, sources, or full structured event metadata.
-- Optional catalog/README fields (`version`, `releaseDate`, `license`, `homepageUrl`, `repositoryUrl`, `previewImage`, `readme`, `screenshots`, `changelog`) are validated against `@oaksjs/plugin/manifest-schema` (and at runtime via `validatePluginManifest` from `@oaksjs/plugin/manifest`). See [`protocol-v1.md`](protocol-v1.md#2-static-plugin-manifest-manifestjson).
+- Optional catalog/README fields (`version`, `releaseDate`, `license`, `homepageUrl`, `repositoryUrl`, `previewImage`, `readme`, `locales`, `screenshots`, `changelog`) are validated against `@oaksjs/plugin/manifest-schema` (and at runtime via `validatePluginManifest` from `@oaksjs/plugin/manifest`). See [`protocol-v1.md`](protocol-v1.md#2-static-plugin-manifest-manifestjson).
 
 ---
 

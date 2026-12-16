@@ -2,12 +2,15 @@ import {
   OAKS_PROTOCOL_VERSION,
   type DataFormat,
   type PluginManifest,
+  type PluginManifestLocale,
   type QueryCapability,
 } from './types.js';
 
 const VALID_ID = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
 const VALID_SHA256 = /^[0-9a-f]{64}$/;
 const VALID_ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const VALID_LOCALE_KEY = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/;
+const MAX_LOCALE_ENTRIES = 50;
 
 function isSafeImageRef(value: string): boolean {
   const trimmed = value.trim();
@@ -131,6 +134,7 @@ export function validatePluginManifest(
     'repositoryUrl',
     'previewImage',
     'readme',
+    'locales',
     'screenshots',
     'changelog',
     'protocolVersion',
@@ -219,6 +223,63 @@ export function validatePluginManifest(
       obj.readme.length > 8000
     ) {
       errors.push('readme must be a non-empty string (max 8000 chars)');
+    }
+  }
+  if (obj.locales !== undefined) {
+    if (!obj.locales || typeof obj.locales !== 'object' || Array.isArray(obj.locales)) {
+      errors.push('locales must be an object keyed by BCP-47 language tag');
+    } else {
+      const localeEntries = Object.entries(obj.locales as Record<string, unknown>);
+      if (localeEntries.length > MAX_LOCALE_ENTRIES) {
+        errors.push(`locales must contain at most ${MAX_LOCALE_ENTRIES} language entries`);
+      }
+      for (const [lang, value] of localeEntries) {
+        if (!VALID_LOCALE_KEY.test(lang)) {
+          errors.push(
+            `locales["${lang}"] key must be a valid BCP-47 language tag (e.g. "pl", "pt-BR")`,
+          );
+          continue;
+        }
+        if (!value || typeof value !== 'object' || Array.isArray(value)) {
+          errors.push(`locales["${lang}"] must be an object`);
+          continue;
+        }
+        const loc = value as Record<string, unknown>;
+        for (const k of Object.keys(loc)) {
+          if (k !== 'title' && k !== 'description' && k !== 'readme') {
+            errors.push(`Unknown locales["${lang}"] property: ${k}`);
+          }
+        }
+        if (loc.title !== undefined) {
+          if (
+            typeof loc.title !== 'string' ||
+            loc.title.trim().length === 0 ||
+            loc.title.length > 120
+          ) {
+            errors.push(`locales["${lang}"].title must be a non-empty string (max 120 chars)`);
+          }
+        }
+        if (loc.description !== undefined) {
+          if (
+            typeof loc.description !== 'string' ||
+            loc.description.trim().length === 0 ||
+            loc.description.length > 500
+          ) {
+            errors.push(
+              `locales["${lang}"].description must be a non-empty string (max 500 chars)`,
+            );
+          }
+        }
+        if (loc.readme !== undefined) {
+          if (
+            typeof loc.readme !== 'string' ||
+            loc.readme.trim().length === 0 ||
+            loc.readme.length > 8000
+          ) {
+            errors.push(`locales["${lang}"].readme must be a non-empty string (max 8000 chars)`);
+          }
+        }
+      }
     }
   }
   if (obj.screenshots !== undefined) {
@@ -372,4 +433,71 @@ export function validatePluginManifest(
     return { valid: false, errors };
   }
   return { valid: true, errors: [], manifest: obj as unknown as PluginManifest };
+}
+
+/** Resolved human-readable catalog fields for a plugin manifest in a specific locale. */
+export interface LocalizedManifestMetadata {
+  title: string;
+  description: string;
+  readme?: string;
+}
+
+/**
+ * Resolves `title`, `description`, and `readme` from a plugin manifest for the requested
+ * BCP-47 `locale` (e.g. `"pl-PL"` → `"pl"` → top-level manifest defaults).
+ *
+ * Matching is case-insensitive and merges field-by-field so a locale entry that only
+ * translates `description` still inherits `title` and `readme` from less-specific tags
+ * or the top-level manifest.
+ */
+export function resolveLocalizedManifestMetadata(
+  manifest: Pick<PluginManifest, 'title' | 'description' | 'readme' | 'locales'>,
+  locale?: string,
+): LocalizedManifestMetadata {
+  const base: LocalizedManifestMetadata = {
+    title: manifest.title,
+    description: manifest.description,
+    ...(manifest.readme !== undefined ? { readme: manifest.readme } : {}),
+  };
+  if (!locale || !manifest.locales) {
+    return base;
+  }
+
+  const normalized = locale.trim().replace(/_/g, '-');
+  if (!normalized) {
+    return base;
+  }
+
+  // Index manifest locales by lowercase BCP-47 tag for case-insensitive lookup.
+  const byLower = new Map<string, PluginManifestLocale>();
+  for (const [tag, entry] of Object.entries(manifest.locales)) {
+    byLower.set(tag.toLowerCase(), entry);
+  }
+
+  // Build candidate chain from most specific to least specific (e.g. "zh-hant-tw", "zh-hant", "zh").
+  const parts = normalized.toLowerCase().split('-').filter(Boolean);
+  let title: string | undefined;
+  let description: string | undefined;
+  let readme: string | undefined;
+
+  for (let len = parts.length; len >= 1; len--) {
+    const candidate = parts.slice(0, len).join('-');
+    const entry = byLower.get(candidate);
+    if (!entry) continue;
+    if (title === undefined && entry.title !== undefined) title = entry.title;
+    if (description === undefined && entry.description !== undefined) {
+      description = entry.description;
+    }
+    if (readme === undefined && entry.readme !== undefined) readme = entry.readme;
+  }
+
+  return {
+    title: title ?? base.title,
+    description: description ?? base.description,
+    ...(readme !== undefined
+      ? { readme }
+      : base.readme !== undefined
+        ? { readme: base.readme }
+        : {}),
+  };
 }

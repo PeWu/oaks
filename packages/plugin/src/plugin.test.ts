@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { isValidNetworkOrigin, validatePluginManifest } from './manifest-validator.js';
+import {
+  isValidNetworkOrigin,
+  resolveLocalizedManifestMetadata,
+  validatePluginManifest,
+} from './manifest-validator.js';
 import { createPlugin } from './client.js';
 import type { InitPayload, PluginToShellMessage, ShellToPluginMessage } from './types.js';
 
@@ -113,6 +117,110 @@ describe('manifest validation', () => {
         changelog: [{ version: '1.0.0', changes: [] }],
       }).valid,
     ).toBe(false);
+  });
+
+  it('accepts optional locales overrides and rejects malformed locale entries', () => {
+    const validWithLocales = validatePluginManifest({
+      ...validManifest,
+      readme: 'Default English README.',
+      locales: {
+        pl: {
+          title: 'Przykładowy wykres drzewa',
+          description: 'Klasyczna interaktywna wizualizacja drzewa genealogicznego.',
+          readme: 'Polski opis wtyczki.',
+        },
+        'pt-BR': {
+          description: 'Visualização clássica interativa de árvore genealógica.',
+        },
+      },
+    });
+    expect(validWithLocales.valid).toBe(true);
+    expect(validWithLocales.errors).toEqual([]);
+
+    // Invalid BCP-47 key
+    expect(
+      validatePluginManifest({
+        ...validManifest,
+        locales: { 'not a locale!': { description: 'Bad key' } },
+      }).valid,
+    ).toBe(false);
+
+    // Unknown nested property
+    expect(
+      validatePluginManifest({
+        ...validManifest,
+        locales: { pl: { author: 'Not allowed' } },
+      }).valid,
+    ).toBe(false);
+
+    // Blank description
+    expect(
+      validatePluginManifest({
+        ...validManifest,
+        locales: { pl: { description: '   ' } },
+      }).valid,
+    ).toBe(false);
+
+    // Non-object locales
+    expect(
+      validatePluginManifest({
+        ...validManifest,
+        locales: ['pl'],
+      }).valid,
+    ).toBe(false);
+  });
+
+  it('resolves localized manifest metadata with BCP-47 fallback and field merging', () => {
+    const manifest = {
+      title: 'Example Tree Chart',
+      description: 'Classic interactive family tree visualization.',
+      readme: 'Default English README.',
+      locales: {
+        pl: {
+          description: 'Interaktywne drzewo genealogiczne.',
+        },
+        'pt-BR': {
+          title: 'Árvore Genealógica Exemplo',
+          description: 'Visualização interativa de árvore genealógica.',
+        },
+        pt: {
+          readme: 'README em português.',
+        },
+      },
+    };
+
+    // Exact match with partial override inherits base title & readme
+    expect(resolveLocalizedManifestMetadata(manifest, 'pl')).toEqual({
+      title: 'Example Tree Chart',
+      description: 'Interaktywne drzewo genealogiczne.',
+      readme: 'Default English README.',
+    });
+
+    // Regional tag falls back to base language ("pl-PL" -> "pl")
+    expect(resolveLocalizedManifestMetadata(manifest, 'pl-PL')).toEqual({
+      title: 'Example Tree Chart',
+      description: 'Interaktywne drzewo genealogiczne.',
+      readme: 'Default English README.',
+    });
+
+    // Regional match merges field-by-field with less specific language tag ("pt_br" -> "pt-BR" + "pt")
+    expect(resolveLocalizedManifestMetadata(manifest, 'pt_br')).toEqual({
+      title: 'Árvore Genealógica Exemplo',
+      description: 'Visualização interativa de árvore genealógica.',
+      readme: 'README em português.',
+    });
+
+    // Unknown or omitted locale returns base metadata
+    expect(resolveLocalizedManifestMetadata(manifest, 'fr')).toEqual({
+      title: 'Example Tree Chart',
+      description: 'Classic interactive family tree visualization.',
+      readme: 'Default English README.',
+    });
+    expect(resolveLocalizedManifestMetadata(manifest)).toEqual({
+      title: 'Example Tree Chart',
+      description: 'Classic interactive family tree visualization.',
+      readme: 'Default English README.',
+    });
   });
 });
 
