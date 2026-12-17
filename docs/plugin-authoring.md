@@ -15,7 +15,7 @@ my-oaks-plugin/
 ├── package.json       # version, license, repository; uses @oaksjs/devtools (`oaks`)
 ├── tsconfig.json      # strict ES2022 + DOM TypeScript config
 ├── manifest.json      # source OAKS v1 metadata (no sha256 or inline readme/changelog needed)
-├── PLUGIN_README.md   # optional user-facing About markdown (auto-embedded into manifest.readme)
+├── PLUGIN_README.md   # optional user-facing About markdown (auto-embedded into manifest.readme; add PLUGIN_README.<locale>.md for translations)
 ├── CHANGELOG.md       # optional Keep-a-Changelog file (auto-parsed into manifest.changelog & releaseDate)
 └── src/
     └── index.ts       # plugin entrypoint calling createPlugin(...)

@@ -381,6 +381,53 @@ export function assembleManifest(options: AssembleManifestOptions): AssembleMani
     }
   }
 
+  // localized readmes: auto-discover sibling PLUGIN_README.<locale>.md files without overriding
+  // inline `manifest.locales[lang].readme` entries.
+  const localizedReadmeFiles = fs
+    .readdirSync(manifestDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b));
+  for (const fileName of localizedReadmeFiles) {
+    const match = /^PLUGIN_README\.(.+)\.md$/.exec(fileName);
+    if (!match) continue;
+    const lang = match[1]!;
+    const absLocalizedReadme = path.join(manifestDir, fileName);
+    watchedFiles.push(absLocalizedReadme);
+    const text = fs.readFileSync(absLocalizedReadme, 'utf8').trim();
+    if (text.length === 0) continue;
+
+    if (
+      merged.locales !== undefined &&
+      (!merged.locales || typeof merged.locales !== 'object' || Array.isArray(merged.locales))
+    ) {
+      // Leave malformed `locales` untouched so schema validation reports the error.
+      continue;
+    }
+
+    const existingLocales =
+      (merged.locales as Record<string, Record<string, unknown>> | undefined) ?? {};
+    const existingEntry = existingLocales[lang];
+    if (
+      existingEntry !== undefined &&
+      (!existingEntry || typeof existingEntry !== 'object' || Array.isArray(existingEntry))
+    ) {
+      // Leave malformed locale entry untouched for schema validation.
+      continue;
+    }
+    if (existingEntry?.readme !== undefined) {
+      // Explicit inline `locales[lang].readme` takes precedence over auto-discovered file.
+      continue;
+    }
+    merged.locales = {
+      ...existingLocales,
+      [lang]: {
+        ...(existingEntry ?? {}),
+        readme: text,
+      },
+    };
+  }
+
   // changelog: explicit --changelog overrides inline; otherwise auto-discover sibling CHANGELOG.md
   if (options.changelogPath !== undefined) {
     const absChangelog = path.resolve(resolveBase, options.changelogPath);
