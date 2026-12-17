@@ -1,5 +1,13 @@
 # @oaksjs/devtools
 
+## 0.3.0
+
+### Minor Changes
+
+- Auto-discover sibling `PLUGIN_README.<locale>.md` files during manifest assembly (`oaks pack` / `oaks dev`) to populate `manifest.locales.<locale>.readme` without overriding inline entries, and watch them in `oaks dev`.
+- Polish Dev Shell UI copy, CLI messages, and documentation.
+- Require `@oaksjs/plugin@^0.1.2` for `manifest.locales` validation support.
+
 ## 0.2.1
 
 ### Patch Changes

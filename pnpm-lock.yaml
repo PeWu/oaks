@@ -13,16 +13,16 @@ importers:
         version: 2.31.1(@types/node@22.20.5)
       '@oaksjs/datasource':
         specifier: ^0.2.1
-        version: link:packages/datasource
+        version: 0.2.3
       '@oaksjs/devtools':
         specifier: ^0.2.1
-        version: link:packages/devtools
+        version: 0.2.1
       '@oaksjs/plugin':
         specifier: ^0.1.0
-        version: link:packages/plugin
+        version: 0.1.2
       '@oaksjs/shell':
         specifier: ^0.2.1
-        version: link:packages/shell
+        version: 0.2.1
       '@playwright/test':
         specifier: 1.58.2
         version: 1.58.2
@@ -55,7 +55,7 @@ importers:
     dependencies:
       '@oaksjs/plugin':
         specifier: ^0.1.0
-        version: link:../../packages/plugin
+        version: 0.1.2
     devDependencies:
       typescript:
         specifier: ^5.8.3
@@ -65,7 +65,7 @@ importers:
     dependencies:
       '@oaksjs/plugin':
         specifier: ^0.1.0
-        version: link:../../packages/plugin
+        version: 0.1.2
       react:
         specifier: ^19.1.0
         version: 19.3.1
@@ -87,10 +87,10 @@ importers:
     dependencies:
       '@oaksjs/datasource':
         specifier: ^0.2.1
-        version: link:../../packages/datasource
+        version: 0.2.3
       '@oaksjs/shell':
         specifier: ^0.2.1
-        version: link:../../packages/shell
+        version: 0.2.1
     devDependencies:
       '@types/node':
         specifier: ^22.15.0
@@ -106,10 +106,10 @@ importers:
     dependencies:
       '@oaksjs/plugin':
         specifier: ^0.1.1
-        version: link:../plugin
+        version: 0.1.2
       '@oaksjs/shell':
         specifier: ^0.2.1
-        version: link:../shell
+        version: 0.2.1
       fflate:
         specifier: ^0.8.2
         version: 0.8.3
@@ -128,13 +128,13 @@ importers:
     dependencies:
       '@oaksjs/datasource':
         specifier: ^0.2.1
-        version: link:../datasource
+        version: 0.2.3
       '@oaksjs/plugin':
-        specifier: ^0.1.1
-        version: link:../plugin
+        specifier: ^0.1.2
+        version: 0.1.2
       '@oaksjs/shell':
         specifier: ^0.2.1
-        version: link:../shell
+        version: 0.2.1
       esbuild:
         specifier: ^0.25.4
         version: 0.25.12
@@ -162,7 +162,7 @@ importers:
     dependencies:
       '@oaksjs/plugin':
         specifier: ^0.1.1
-        version: link:../plugin
+        version: 0.1.2
     devDependencies:
       typescript:
         specifier: ^5.8.3
@@ -574,6 +574,20 @@ packages:
     resolution: {integrity: sha512-oGB+UxlgWcgQkgwo8GcEGwemoTFt3FIO9ababBmaGwXIoBKZ+GTy0pP185beGg7Llih/NSHSV2XAs1lnznocSg==}
     engines: {node: '>= 8'}
 
+  '@oaksjs/datasource@0.2.3':
+    resolution: {integrity: sha512-6JcLAIo5bXeUahW8MymN9U+6PPHyowTm9FBJZvLouC2jOvN3UkaJFLDs1dlT0rbYMbz7WJFx5NJ7VcZOKnXaHw==}
+
+  '@oaksjs/devtools@0.2.1':
+    resolution: {integrity: sha512-W0zhStFH5rgO6WvX8q/7ymXVEfzHIlUlKEulSFj6a9jSH6LGd6e9ejxwl1A2vlWMkSB20YWym6dmeBmS5Dcg9g==}
+    engines: {node: '>=20'}
+    hasBin: true
+
+  '@oaksjs/plugin@0.1.2':
+    resolution: {integrity: sha512-K89vkqEJMbzf3woGRGKDrSaacU4P5fw0IlbgCyNpa15CxJIQT/aJFe/IW0gh9fqM14DWzzC5OtBG8QcewAMksg==}
+
+  '@oaksjs/shell@0.2.1':
+    resolution: {integrity: sha512-FLL6sEDjh8A+Im+VblY8MA/f+aWABNNYtNPW1NDK7eu0GDp1gSwbo5/lFqcuscgHvd0GXT+oWzW5f2wLbmhcVw==}
+
   '@playwright/test@1.58.2':
     resolution: {integrity: sha512-akea+6bHYBBfA9uQqSYmlJXn61cTa+jbO87xVLCWbTqbWadRVmhxlXATaOjOgcBaWU4ePo0wB41KMFv3o35IXA==}
     engines: {node: '>=18'}
@@ -618,79 +632,66 @@ packages:
     resolution: {integrity: sha512-Qct0oLM1zGNbvqs1udQnuchg+Q9uHbkMcQqCfs3M7foNn7HvEkUypfFn9o5fklimUI5OF3A2nMknd4/vrEyeVg==}
     cpu: [arm]
     os: [linux]
-    libc: [glibc]
 
   '@rollup/rollup-linux-arm-musleabihf@4.68.8':
     resolution: {integrity: sha512-xTH5vD+lW/5MU3kL/Op8RSSG/O9fxUQZuJcSBmmBeYem9uXYvCq6PDHx/oDSNeyLD/p4pGujG2PVI0R8MjAhSw==}
     cpu: [arm]
     os: [linux]
-    libc: [musl]
 
   '@rollup/rollup-linux-arm64-gnu@4.68.8':
     resolution: {integrity: sha512-lPPStmynSHvwWpSrAsuemPFB+EWFObXjwz44EK4Hph47U6SBAk1Kehq5MkI7i8EYVjrXddaAV7YkJH8mX8QSZQ==}
     cpu: [arm64]
     os: [linux]
-    libc: [glibc]
 
   '@rollup/rollup-linux-arm64-musl@4.68.8':
     resolution: {integrity: sha512-kZkvIYAihM6l6M+giSUHayDDf/JL+TYR5bYWiAX7/jUFWvMkMmysA4GV2F0HOsXQNEyctW3x1xLjww1GqW7Q1w==}
     cpu: [arm64]
     os: [linux]
-    libc: [musl]
 
   '@rollup/rollup-linux-loong64-gnu@4.68.8':
     resolution: {integrity: sha512-XZKLEIY977OJr6zUtK6nlQcLXme34c8HqVp3+WmKQxKVN6Nj+b9qE3ZHWIDHXznHJsGl2AsaMOgB0GL0fkZGUg==}
     cpu: [loong64]
     os: [linux]
-    libc: [glibc]
 
   '@rollup/rollup-linux-loong64-musl@4.68.8':
     resolution: {integrity: sha512-+sN+Fj6F9suk8SkL6boIfXDmj9iJwSKPCTeCy8/pfTOHuzNX+duhTb9uyj6154oVK8Odl5zgL4DXRZzXjsRKcw==}
     cpu: [loong64]
     os: [linux]
-    libc: [musl]
 
   '@rollup/rollup-linux-ppc64-gnu@4.68.8':
     resolution: {integrity: sha512-EBCu3uDFaGwSodUl+XR8yubvVFUkSo6QK9YAIOV1vljqntzTF2/mXLM6utgLaSGf/8oM+qEe8Ai0Jd4+tyMoIQ==}
     cpu: [ppc64]
     os: [linux]
-    libc: [glibc]
 
   '@rollup/rollup-linux-ppc64-musl@4.68.8':
     resolution: {integrity: sha512-hRC0jWdsLBckCijx2wiUfk7zW1SqEW47yMsCNoDGmQfoqq0AjW+9UYZqxg3LTmG76PyHNdNGBSuspB3CqrhGIA==}
     cpu: [ppc64]
     os: [linux]
-    libc: [musl]
 
   '@rollup/rollup-linux-riscv64-gnu@4.68.8':
     resolution: {integrity: sha512-OZKrTRWyGnLITUTipbeXDdtb2dxQPyFk/Fbw9qER8pIvd2Ja9hHELkY0Fv5p9yYYkimqtzVhApKKXGv0cWGQGw==}
     cpu: [riscv64]
     os: [linux]
-    libc: [glibc]
 
   '@rollup/rollup-linux-riscv64-musl@4.68.8':
     resolution: {integrity: sha512-HmhSRSQ+dOeOntPfmYux4rCpOQLtsGbcGLQu4nm8ig3tuVqe/bKfDHorg36LKAqYq4X/nwFr79ImtaFHHsn4ug==}
     cpu: [riscv64]
     os: [linux]
-    libc: [musl]
 
   '@rollup/rollup-linux-s390x-gnu@4.68.8':
     resolution: {integrity: sha512-wk1Ci1hsMREaBELoKPSnzRAh1oUULI+8kfb2F5vVmTD2IcfR9AKMskCusizZhIAvojOtPZihPj4OdKy6ifZwhQ==}
     cpu: [s390x]
     os: [linux]
-    libc: [glibc]
 
   '@rollup/rollup-linux-x64-gnu@4.68.8':
     resolution: {integrity: sha512-mDufoUJ6fnKZnCyjV3sGEDvXQQkM6j1UmINHheGX4Emau3TZWJzX3sCVmbzkNB+W2G84BiFQdDCcF09lv0i0VA==}
     cpu: [x64]
     os: [linux]
-    libc: [glibc]
 
   '@rollup/rollup-linux-x64-musl@4.68.8':
     resolution: {integrity: sha512-7EGVL9rYRYQZe3UC8JQzfBN9rxk484Rfs4u/yGWumTYKUdJt6tmdP+0Y3qHvAvzJCQ+JQM5rSqZbVyrJARlGpA==}
     cpu: [x64]
     os: [linux]
-    libc: [musl]
 
   '@rollup/rollup-openbsd-x64@4.68.8':
     resolution: {integrity: sha512-Umklz+QSGwKWQVlVrsMJrwFx1oNRYHgrxSGiZM8pJCMpzWnMDMinDhPILf0BvRXfA1QOArsDcs+AE7Jd6dQxvA==}
@@ -1706,6 +1707,25 @@ snapshots:
     dependencies:
       '@nodelib/fs.scandir': 2.1.5
       fastq: 1.20.3
+
+  '@oaksjs/datasource@0.2.3':
+    dependencies:
+      '@oaksjs/plugin': 0.1.2
+      '@oaksjs/shell': 0.2.1
+      fflate: 0.8.3
+
+  '@oaksjs/devtools@0.2.1':
+    dependencies:
+      '@oaksjs/datasource': 0.2.3
+      '@oaksjs/plugin': 0.1.2
+      '@oaksjs/shell': 0.2.1
+      esbuild: 0.25.12
+
+  '@oaksjs/plugin@0.1.2': {}
+
+  '@oaksjs/shell@0.2.1':
+    dependencies:
+      '@oaksjs/plugin': 0.1.2
 
   '@playwright/test@1.58.2':
     dependencies:
