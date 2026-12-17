@@ -12,9 +12,9 @@ npm install -D @oaksjs/devtools
 
 | Command | Description |
 | :--- | :--- |
-| `npx oaks dev` | Starts a local sandboxed OAKS Dev Shell with live auto-rebuilds, mock/lazy/fault-injecting datasets, theme/locale controls, and a live `MessagePort` protocol inspector. |
-| `npx oaks pack --entry src/index.ts --out dist/plugin.js --manifest manifest.json --update-manifest` | Bundles a plugin into a single offline IIFE JS file (inlining CSS/SVG/images/fonts), validates `manifest.json`, and stamps its exact SHA-256 digest. |
-| `npx oaks validate --manifest manifest.json` | Validates `manifest.json` against the OAKS v1 schema, verifies the bundle SHA-256, and checks the 3 MB registry size budget. |
+| `npx oaks dev` | Starts a local sandboxed OAKS Dev Shell with live auto-rebuilds, mock, lazy, and fault-injecting data sources, theme/locale controls, and a live `MessagePort` protocol inspector. |
+| `npx oaks pack --entry src/index.ts --out dist/plugin.js --manifest manifest.json --manifest-out dist/manifest.json` | Bundles a plugin into a single offline IIFE JS file (inlining CSS/SVG/images/fonts), assembles and validates `dist/manifest.json`, and stamps its exact SHA-256 digest. |
+| `npx oaks validate --manifest dist/manifest.json` | Validates `dist/manifest.json` against the OAKS v1 schema, verifies the bundle SHA-256, and checks the 3 MB registry size budget. |
 
 ## Documentation
 

@@ -68,7 +68,7 @@
     "previewImage": {
       "type": "string",
       "minLength": 1,
-      "description": "HTTPS URL, relative path, or data: URI for a catalog preview thumbnail."
+      "description": "HTTPS URL, relative path, or data:image/ URI for a catalog preview thumbnail."
     },
     "readme": {
       "type": "string",

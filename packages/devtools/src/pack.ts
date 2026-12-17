@@ -58,7 +58,7 @@ export function detectDefaultEntry(cwd: string): string | undefined {
   return undefined;
 }
 
-/** Common esbuild bundling options shared by `buildBundleInMemory` and `packPlugin`. */
+/** Common esbuild bundling options shared by `buildPluginBundleInMemory` and `packPlugin`. */
 export interface BundleBuildOptions {
   entry?: string;
   cwd?: string;
@@ -68,7 +68,7 @@ export interface BundleBuildOptions {
   sourcemap?: SourcemapMode;
 }
 
-/** Result of bundling a plugin entry in memory via `buildBundleInMemory`. */
+/** Result of bundling a plugin entry in memory via `buildPluginBundleInMemory`. */
 export interface InMemoryBundleResult {
   entryPath: string;
   bundleBytes: Uint8Array;

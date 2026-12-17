@@ -18,9 +18,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const devtoolsPackPath = path.resolve(__dirname, '../packages/devtools/dist/pack.js');
 
 if (!fs.existsSync(devtoolsPackPath)) {
-  console.error(
-    '[oaks-pack] @oaksjs/devtools is not built yet. Run `pnpm --dir oaks build` first.',
-  );
+  console.error('[oaks-pack] @oaksjs/devtools is not built yet. Run `pnpm build` first.');
   process.exit(1);
 }
 
