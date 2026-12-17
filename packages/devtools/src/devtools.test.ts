@@ -466,4 +466,59 @@ describe('@oaksjs/devtools Dev Shell server', () => {
       await server.close();
     }
   });
+
+  it('auto-discovers localized PLUGIN_README.<locale>.md files without overwriting inline locale readmes', async () => {
+    const dir = makeTempDir('oaks-localized-readme-');
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'src', 'index.ts'),
+      'export default { mount() {}, unmount() {} };\n',
+    );
+    fs.writeFileSync(path.join(dir, 'PLUGIN_README.md'), 'Default English README.\n');
+    fs.writeFileSync(path.join(dir, 'PLUGIN_README.pl.md'), 'Polski opis wtyczki.\n');
+    fs.writeFileSync(path.join(dir, 'PLUGIN_README.pt-BR.md'), 'Descrição em português.\n');
+    fs.writeFileSync(path.join(dir, 'PLUGIN_README.de.md'), 'Should not overwrite inline.\n');
+    fs.writeFileSync(
+      path.join(dir, 'manifest.json'),
+      JSON.stringify(
+        {
+          id: 'localized-plugin',
+          title: 'Localized Plugin',
+          description: 'Default description.',
+          author: 'Test',
+          protocolVersion: '1',
+          networkAccess: [],
+          supportedFormats: ['simple'],
+          capabilities: { queries: ['getPeople'] },
+          locales: {
+            pl: { title: 'Wtyczka lokalna' },
+            de: { readme: 'Inline German README.' },
+          },
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+
+    const packed = await packPlugin({
+      cwd: dir,
+      out: 'dist/plugin.js',
+      manifest: 'manifest.json',
+      manifestOut: 'dist/manifest.json',
+    });
+
+    expect(packed.manifest?.readme).toBe('Default English README.');
+    expect(packed.manifest?.locales).toEqual({
+      pl: {
+        title: 'Wtyczka lokalna',
+        readme: 'Polski opis wtyczki.',
+      },
+      'pt-BR': {
+        readme: 'Descrição em português.',
+      },
+      de: {
+        readme: 'Inline German README.',
+      },
+    });
+  });
 });

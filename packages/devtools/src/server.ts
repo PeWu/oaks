@@ -350,6 +350,15 @@ export async function startDevServer(options: DevServerOptions = {}): Promise<De
         ? path.resolve(pluginDir, options.changelog)
         : path.join(manifestDir, 'CHANGELOG.md'),
     ]);
+    try {
+      for (const entry of fs.readdirSync(manifestDir, { withFileTypes: true })) {
+        if (entry.isFile() && /^PLUGIN_README\.(.+)\.md$/.test(entry.name)) {
+          auxFiles.add(path.join(manifestDir, entry.name));
+        }
+      }
+    } catch {
+      // ignore
+    }
     for (const filePath of auxFiles) {
       if (!fs.existsSync(filePath)) continue;
       try {
