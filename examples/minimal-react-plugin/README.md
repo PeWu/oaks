@@ -13,7 +13,7 @@ Minimal **OAKS v1** visualization plugin starter built with **React** — displa
 
 ## Build & Typecheck
 
-From `oaks/`:
+From the repository root:
 
 ```bash
 pnpm install
@@ -24,7 +24,7 @@ This builds `@oaksjs/plugin` if needed, typechecks `src/index.tsx`, bundles it i
 
 ## Try It
 
-From `oaks/`:
+From the repository root:
 
 ```bash
 pnpm dev:examples

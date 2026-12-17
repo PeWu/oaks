@@ -8,20 +8,20 @@ It has no shell chrome or UI framework: just a full-viewport `<div id="pane">`, 
 
 | File | Purpose |
 | :--- | :--- |
-| `src/main.ts` | Entire shell (~85 lines): creates `GedcomDataSource`, verifies a plugin bundle via `PluginBundleLoader`, and mounts it in a sandboxed `PaneSession`. |
+| `src/main.ts` | Entire shell (~55 lines): creates `GedcomDataSource`, verifies a plugin bundle via `PluginBundleLoader`, and mounts it in a sandboxed `PaneSession`. |
 | `index.html` | Host page with strict `frame-src 'none'` Content Security Policy (CSP) and full-viewport `#pane`. |
-| `vite.config.ts` | Serves sibling `oaks/examples/*` at `/examples/*` for zero-setup local testing. |
+| `vite.config.ts` | Serves sibling `examples/*` at `/examples/*` for zero-setup local testing. |
 
 ## Run
 
-From `oaks/`:
+From the repository root:
 
 ```bash
 pnpm install
 pnpm dev:examples
 ```
 
-Open `http://localhost:3001/`. (`pnpm dev:examples` builds the core packages and `minimal-plugin`, then starts the Vite dev server.)
+Open `http://localhost:3001/`. (`pnpm dev:examples` builds the core packages, `@oaksjs/devtools`, `minimal-plugin`, and `minimal-react-plugin`, then starts the Vite dev server.)
 
 ## Swap the Plugin
 

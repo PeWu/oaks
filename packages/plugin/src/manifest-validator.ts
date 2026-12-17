@@ -151,7 +151,7 @@ export function validatePluginManifest(
   }
 
   if (typeof obj.id !== 'string' || !VALID_ID.test(obj.id)) {
-    errors.push('id must be a lowercase slug matching ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$');
+    errors.push('id must be a 3-64 char lowercase slug matching ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$');
   }
   if (typeof obj.title !== 'string' || obj.title.length < 1 || obj.title.length > 120) {
     errors.push('title must be a non-empty string (max 120 chars)');

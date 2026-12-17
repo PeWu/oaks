@@ -29,7 +29,7 @@ test.describe('@oaksjs/devtools Dev Shell', () => {
       // Wait for sandboxed plugin to complete booted -> init -> ready
       await expect(page.locator('#status-pill')).toHaveText('ready', { timeout: 15_000 });
       await expect(page.locator('#meta-format')).toContainText('Format: simple');
-      await expect(page.locator('#meta-network')).toContainText('Offline-safe');
+      await expect(page.locator('#meta-network')).toContainText('Sandbox: Offline-enforced');
 
       // Protocol inspector should have captured MessagePort frames with RPC method names
       const protoRows = page.locator('#protocol-list .proto-row');
@@ -49,7 +49,7 @@ test.describe('@oaksjs/devtools Dev Shell', () => {
       const frame = page.frameLocator('#pane iframe');
       await expect(frame.locator('h1')).toContainText('Łukasz Kowalski');
 
-      // Test null Root button
+      // Test Clear root button
       await page.locator('#null-root-btn').click();
       await expect(frame.locator('#app')).toContainText('No person selected');
 

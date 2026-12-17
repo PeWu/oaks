@@ -8,14 +8,14 @@ This guide explains everything a developer or AI coding agent needs to build, de
 
 ## 1. Project Layout & Setup
 
-Create a standalone directory for your plugin with four files:
+Create a standalone directory for your plugin with four required files (and two optional catalog files):
 
 ```
 my-oaks-plugin/
 ├── package.json       # version, license, repository; uses @oaksjs/devtools (`oaks`)
 ├── tsconfig.json      # strict ES2022 + DOM TypeScript config
 ├── manifest.json      # source OAKS v1 metadata (no sha256 or inline readme/changelog needed)
-├── PLUGIN_README.md   # optional user-facing About markdown (auto-embedded into manifest.readme)
+├── PLUGIN_README.md   # optional user-facing About markdown (auto-embedded into manifest.readme; add PLUGIN_README.<locale>.md for translations)
 ├── CHANGELOG.md       # optional Keep-a-Changelog file (auto-parsed into manifest.changelog & releaseDate)
 └── src/
     └── index.ts       # plugin entrypoint calling createPlugin(...)
@@ -48,10 +48,10 @@ npm install -D @oaksjs/devtools typescript
     "validate": "oaks validate --manifest dist/manifest.json"
   },
   "dependencies": {
-    "@oaksjs/plugin": "^0.1.0"
+    "@oaksjs/plugin": "^0.1.1"
   },
   "devDependencies": {
-    "@oaksjs/devtools": "^0.1.0",
+    "@oaksjs/devtools": "^0.2.1",
     "typescript": "^5.8.3"
   }
 }
@@ -96,7 +96,7 @@ npm install -D @oaksjs/devtools typescript
 - `capabilities.queries` should list the query RPCs your plugin calls (`getPeople`, `getAncestors`, `getDescendants`, `getAll`).
 - When emitting a built manifest via `oaks pack --manifest-out dist/manifest.json` (or during `oaks dev`), `@oaksjs/devtools` automatically assembles:
   - `sha256` from the built bundle and `bundleUrl` relative to `--manifest-out` (or overridden with `--bundle-url` in release CI)
-  - `version`, `license`, `repositoryUrl`, and `homepageUrl` from sibling `package.json` (unless explicitly set in `manifest.json`)
+  - `version`, `license`, `author`, `description`, `repositoryUrl`, and `homepageUrl` from sibling `package.json` (unless explicitly set in `manifest.json`)
   - `readme` from sibling `PLUGIN_README.md` (or `--readme <path>`)
   - `changelog` and `releaseDate` from sibling `CHANGELOG.md` (or `--changelog <path>`)
 - Alternatively, if you commit a complete `manifest.json` directly, `oaks pack --update-manifest` stamps `sha256` in place.
@@ -222,7 +222,7 @@ createPlugin<'simple'>({
   - `ctx.setSettingsSchema(schema)` — push updated/localized settings schema.
 - **Media & Links:**
   - `await ctx.getMedia({ mediaId, maxWidth?, maxHeight? }, options?)` — fetches raw `{ mimeType, data: ArrayBuffer }` through the shell.
-  - `await ctx.getMediaObjectUrl(mediaId, { maxWidth?, maxHeight?, signal? })` — convenience wrapper returning a Content Security Policy (CSP)-allowed `blob:` URL (auto-revoked on destroy).
+  - `await ctx.getMediaObjectUrl(mediaId, { maxWidth?, maxHeight?, signal? })` — convenience wrapper returning a `blob:` URL allowed by the Content Security Policy (CSP) (auto-revoked on destroy).
   - `ctx.revokeMediaObjectUrl(url)` — revoke a media `blob:` URL early.
   - `await ctx.openPersonLink(personId, url)` — asks the shell to verify and open an external URL associated with `personId`.
 - **Errors:**
@@ -383,7 +383,7 @@ async function loadAncestors(personId: string, generations: number, ctx: OaksPlu
 
 ## 4. Bundling, Helpers & Dev Shell (`@oaksjs/devtools` & `@oaksjs/plugin/helpers`)
 
-### 4.0 Optional Plugin Helpers (`@oaksjs/plugin/helpers`)
+### 4.1 Optional Plugin Helpers (`@oaksjs/plugin/helpers`)
 
 To avoid repeating boilerplate across plugins while keeping core `@oaksjs/plugin` under 2 KB, import optional tree-shakeable utilities from `@oaksjs/plugin/helpers`:
 
@@ -395,7 +395,7 @@ To avoid repeating boilerplate across plugins while keeping core `@oaksjs/plugin
 - **Cancellation & race-free renders:** `createRenderController`, `isCancelledError`
 - **CSP-safe standalone exports:** `arrayBufferToDataUrl`, `blobUrlToDataUrl`, `inlineSvgBlobImages`, `serializeSvg`, `svgToPngArrayBuffer`
 
-### 4.1 Bundling & Manifest Validation (`oaks pack` & `oaks validate`)
+### 4.2 Bundling & Manifest Validation (`oaks pack` & `oaks validate`)
 
 Use `oaks pack` (provided by `@oaksjs/devtools`) to bundle your plugin into a single IIFE browser file, preserve third-party license headers (`--legal-comments eof` by default), stamp its exact SHA-256 into `manifest.json`, and validate the manifest against `@oaksjs/plugin/manifest-schema`:
 
@@ -421,20 +421,11 @@ Optional flags for `oaks pack`:
 - `--readme <path>` / `--changelog <path>` — embed a Markdown README or Keep-a-Changelog file (otherwise auto-discovers sibling `PLUGIN_README.md` and `CHANGELOG.md`).
 - `--legal-comments <eof|inline|linked|none|external>` — defaults to `eof` so bundled open-source license notices are preserved.
 - `--jsx <automatic|transform|preserve>` — enables JSX bundling for React/Preact ports.
-- `--sourcemap [inline|linked|external]` — emits sourcemaps for debugging.
+- `--sourcemap [inline|linked|external|both]` — emits sourcemaps for debugging.
 - `--minify false` — emit unminified JS for debugging.
 - `--hash-only` — skip bundling and only hash/validate an existing `--out` file against `--manifest`.
 - `--print-registry` — print a registry-ready JSON snippet to stdout.
 - `--allow-local-http` — allow `http://localhost` in `networkAccess` during local testing only.
-
-### 4.2 Interactive Dev Shell & Protocol Inspector (`oaks dev`)
-
-Run `npx oaks dev` (or `npm run dev`) inside your plugin directory to launch the local OAKS Dev Shell (`http://127.0.0.1:4173/`):
-
-- Automatically watches and rebuilds your bundle **in memory** (without mutating `dist/plugin.js` or `manifest.json` on disk) and auto-reloads the sandboxed iframe on save. Run `npx oaks pack --update-manifest` when creating a release build.
-- Toggle between **Sandbox (`srcdoc` + CSP)** and **Vite HMR (`--dev-url http://localhost:5174`)**.
-- Inspect every `MessagePort` request, response, notification, latency, and error in real time via the **Protocol** tab.
-- Test built-in datasets (**Rich 4-Gen w/ Media & Coords**, **Simulated Lazy/Partial Source** with latency & fault injection, **Single Person**, **Empty Tree**, or custom `.ged`/`.gdz`), `rootPersonId = null`, rapid root-switch cancellation, `settingsSchema` editing, and every declared export format.
 
 On success, `oaks pack` prints:
 ```
@@ -443,7 +434,16 @@ On success, `oaks pack` prints:
 
 > **Production hosting requirement:** `bundleUrl` MUST be served from an immutable, CORS-enabled (`Access-Control-Allow-Origin: *`) HTTPS URL such as a commit-pinned CDN URL or static hosting. Do **not** use GitHub Release attachment URLs (`github.com/.../releases/download/...`), which do not send CORS headers.
 
-### 4.3 Releasing via GitHub Actions with Build Provenance (SLSA)
+### 4.3 Interactive Dev Shell & Protocol Inspector (`oaks dev`)
+
+Run `npx oaks dev` (or `npm run dev`) inside your plugin directory to launch the local OAKS Dev Shell (`http://127.0.0.1:4173/`):
+
+- Automatically watches and rebuilds your bundle **in memory** (without mutating `dist/plugin.js` or `manifest.json` on disk) and auto-reloads the sandboxed iframe on save. Run `npx oaks pack --entry src/index.ts --out dist/plugin.js --manifest manifest.json --manifest-out dist/manifest.json` (or `npm run build`) when creating a release build.
+- Toggle between **Sandbox (`srcdoc` + CSP)** and **Vite HMR (`--dev-url http://localhost:5174`)**.
+- Inspect every `MessagePort` request, response, notification, latency, and error in real time via the **Protocol** tab.
+- Test built-in datasets (**Rich 4-Gen (GEDCOM + Media + Coords)**, **Mock WikiTree Profiles (Native)**, **Simulated Lazy / Partial** with latency and fault injection, **Single Person**, **Empty Tree**, or custom `.ged`/`.gdz`), `rootPersonId = null`, rapid root-switch cancellation, `settingsSchema` editing, and every declared export format.
+
+### 4.4 Releasing via GitHub Actions with Build Provenance (SLSA)
 
 To prove cryptographically that your published `plugin.js` bytes were built by GitHub-hosted Actions directly from your public source repository (and not hand-edited locally), attach a **GitHub Artifact Attestation** using `actions/attest-build-provenance`:
 
@@ -470,7 +470,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm run build   # runs `oaks pack` -> dist/plugin.js + stamps manifest.json#sha256
+      - run: npm run build   # runs `oaks pack` -> dist/plugin.js + dist/manifest.json
       - run: npm run validate
 
       - name: Attest SLSA build provenance
@@ -523,8 +523,8 @@ For instant module-level HMR while styling or iterating on complex UIs:
 ### 5.4 Plugin Verification Checklist
 
 - [ ] `tsc --noEmit` passes with `strict: true`.
-- [ ] `oaks pack --update-manifest` succeeds and prints `[oaks pack] OK <id>: <N> bytes, sha256=...`.
-- [ ] `oaks validate` passes (valid manifest schema, matching SHA-256, within size budget).
+- [ ] `oaks pack --manifest-out dist/manifest.json` (or `npm run build`) succeeds and prints `[oaks pack] OK <id>: <N> bytes, sha256=...`.
+- [ ] `oaks validate --manifest dist/manifest.json` passes (valid manifest schema, matching SHA-256, within size budget).
 - [ ] Renders cleanly inside `oaks dev` (`<iframe sandbox="allow-scripts">`) with zero console/CSP errors.
 - [ ] Clicking a person updates selection (`selectPerson`) or re-roots (`setRootPerson`) and responds cleanly to `onRootPersonChange`.
 - [ ] Handles `rootPersonId: null`, single-person trees, `complete: false`, and `OaksProtocolError('CANCELLED')` without crashing.

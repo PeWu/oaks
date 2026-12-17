@@ -163,7 +163,7 @@ Options for \`oaks dev\`:
   --legal-comments <mode>   eof | inline | none (default: eof)
   --jsx <mode>              JSX transform mode: automatic | transform | preserve
   --sourcemap [mode]        inline | false (default: inline)
-  --allow-local-http        Allow http://localhost in manifest.networkAccess
+  --allow-local-http        Allow http://localhost and http://127.0.0.1 in manifest.networkAccess
 
 Options for \`oaks pack\`:
   --entry <path>            Plugin entry file (auto-detected from src/index.* if omitted)
@@ -180,14 +180,14 @@ Options for \`oaks pack\`:
   --minify <true|false>     Minify output bundle (default: true)
   --legal-comments <mode>   eof | inline | linked | none | external (default: eof)
   --jsx <mode>              automatic | transform | preserve
-  --sourcemap [mode]        inline | linked | external | both
+  --sourcemap [mode]        inline | linked | external | both (flag alone = inline; default: off)
   --hash-only               Skip bundling; only hash & validate existing --out
-  --allow-local-http        Allow http://localhost in manifest.networkAccess
+  --allow-local-http        Allow http://localhost and http://127.0.0.1 in manifest.networkAccess
 
 Options for \`oaks validate\`:
   --manifest <path>         Manifest path (default: manifest.json)
   --bundle <path>           Override local bundle path
-  --allow-local-http        Allow http://localhost in manifest.networkAccess
+  --allow-local-http        Allow http://localhost and http://127.0.0.1 in manifest.networkAccess
 `);
 }
 
@@ -265,7 +265,7 @@ async function main(): Promise<void> {
       }
       port = Number(portStr.trim());
       if (!Number.isInteger(port) || port < 0 || port > 65535) {
-        throw new Error(`Invalid --port value: ${portStr} (expected integer 0-65535)`);
+        throw new Error(`Invalid --port value: "${portStr}" (expected integer 0-65535)`);
       }
     }
     const host = strFlag(flags, 'host') ?? '127.0.0.1';

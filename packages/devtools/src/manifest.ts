@@ -366,7 +366,7 @@ export function assembleManifest(options: AssembleManifestOptions): AssembleMani
   if (options.readmePath !== undefined) {
     const absReadme = path.resolve(resolveBase, options.readmePath);
     if (!fs.existsSync(absReadme)) {
-      throw new Error(`Readme file not found: ${absReadme}`);
+      throw new Error(`README file not found: ${absReadme}`);
     }
     watchedFiles.push(absReadme);
     merged.readme = fs.readFileSync(absReadme, 'utf8').trim();

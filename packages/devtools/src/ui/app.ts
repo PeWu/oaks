@@ -198,7 +198,7 @@ function clearCancelTestTimers(): void {
 
 function updateNetworkMeta(mode: 'sandbox' | 'dev', manifest: PluginManifest | null): void {
   if (mode === 'dev') {
-    metaNetwork.textContent = 'HMR: unsandboxed localhost';
+    metaNetwork.textContent = 'Sandbox: Off (HMR)';
     metaNetwork.className = 'meta-badge meta-badge-warn';
     return;
   }
@@ -208,11 +208,11 @@ function updateNetworkMeta(mode: 'sandbox' | 'dev', manifest: PluginManifest | n
     return;
   }
   if (manifest.networkAccess.length === 0) {
-    metaNetwork.textContent = 'Offline-safe (networkAccess: [])';
+    metaNetwork.textContent = 'Sandbox: Offline-enforced';
     metaNetwork.className = 'meta-badge meta-badge-ok';
   } else {
     const localNote = serverConfig?.allowLocalHttp ? ' [allow-local-http]' : '';
-    metaNetwork.textContent = `Network Access: ${manifest.networkAccess.join(', ')}${localNote}`;
+    metaNetwork.textContent = `Sandbox: Network (${manifest.networkAccess.join(', ')}${localNote})`;
     metaNetwork.className = 'meta-badge meta-badge-warn';
   }
 }
@@ -525,7 +525,7 @@ function renderExportButtons(formats: ExportFormat[]): void {
   for (const fmt of formats) {
     const btn = document.createElement('button');
     btn.className = 'btn';
-    btn.textContent = `Export ${fmt.toUpperCase()}`;
+    btn.textContent = fmt === 'print-html' ? 'Print HTML' : `Export ${fmt.toUpperCase()}`;
     btn.onclick = () => void runExport(fmt);
     frag.append(btn);
   }
@@ -545,7 +545,7 @@ async function runExport(format: ExportFormat): Promise<void> {
   if (!session || session.currentState !== 'ready') return;
   switchTab('exports');
   revokeLastExportUrl();
-  exportPreview.textContent = `Exporting ${format}...`;
+  exportPreview.textContent = `Exporting ${format}…`;
   try {
     const result = await session.export(format, {
       scale: 2,
@@ -588,7 +588,8 @@ async function runExport(format: ExportFormat): Promise<void> {
     if (format === 'print-html' && typeof result.data === 'string') {
       const printBtn = document.createElement('button');
       printBtn.className = 'btn';
-      printBtn.textContent = 'Run printIsolatedHtml()';
+      printBtn.textContent = 'Test isolated print';
+      printBtn.title = 'Calls printIsolatedHtml()';
       printBtn.onclick = () => {
         void printIsolatedHtml(result.data as string);
       };
@@ -915,7 +916,7 @@ rebuildBtn.onclick = async () => {
       error?: string;
     };
     if (status.ok) {
-      metaBuild.textContent = `Build: OK (${formatBytes(status.bytes ?? 0)})`;
+      metaBuild.textContent = `Build: ok (${formatBytes(status.bytes ?? 0)})`;
       showWarnings(status.warnings);
       showError(null);
       if (modeSelect.value === 'sandbox') {
@@ -928,7 +929,7 @@ rebuildBtn.onclick = async () => {
         }
       }
     } else {
-      metaBuild.textContent = 'Build: FAILED';
+      metaBuild.textContent = 'Build: failed';
       showError(`Build failed:\n${status.error ?? 'Unknown error'}`);
     }
   } catch (err) {
@@ -1136,8 +1137,8 @@ async function bootstrap(): Promise<void> {
       }
       if (cfg.watching) {
         metaBuild.textContent = cfg.lastBuild?.ok
-          ? `Watch: ON (${formatBytes(cfg.lastBuild.bytes ?? 0)})`
-          : 'Watch: ON (build error)';
+          ? `Watch: on (${formatBytes(cfg.lastBuild.bytes ?? 0)})`
+          : 'Watch: on (build error)';
       }
       if (cfg.lastBuild) {
         lastMountedBuildTs = cfg.lastBuild.timestamp;

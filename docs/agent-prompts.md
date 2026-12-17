@@ -14,7 +14,7 @@ Read the OAKS v1 documentation (`protocol-v1.md` and `plugin-authoring.md`) firs
 Create a new standalone OAKS v1 visualization plugin in `pedigree-list-plugin/` using npm dependencies (do not assume an `oaks/` monorepo checkout):
 - Initialize `package.json` (`"type": "module"`), `tsconfig.json`, `manifest.json`, and `src/index.ts`.
 - Install `@oaksjs/plugin` as a runtime dependency and `@oaksjs/devtools`, `typescript`, and `vitest` as devDependencies.
-- Add npm scripts: `"dev": "oaks dev"`, `"typecheck": "tsc --noEmit"`, `"build": "oaks pack --entry src/index.ts --out dist/plugin.js --manifest manifest.json --update-manifest"`, `"validate": "oaks validate --manifest manifest.json"`, and `"test": "vitest run"`.
+- Add npm scripts: `"dev": "oaks dev"`, `"typecheck": "tsc --noEmit"`, `"build": "oaks pack --entry src/index.ts --out dist/plugin.js --manifest manifest.json --manifest-out dist/manifest.json"`, `"validate": "oaks validate --manifest dist/manifest.json"`, and `"test": "vitest run"`.
 - Format: `'simple'`, offline-enforced (`networkAccess: []`), declaring only the query capabilities it uses.
 - Functionality:
   1. Displays the root person's full name and birth/death years, followed by a collapsible or indented ancestor list up to `generations` (default `3`, configurable via `settingsSchema` `number` field from `1` to `6`).

@@ -1,6 +1,6 @@
 # `@oaksjs/plugin`
 
-Zero-dependency **OAKS v1** (*Open Ancestry & Kinship Spec*) plugin SDK, normative TypeScript protocol types, runtime manifest validator, JSON Schema, and optional tree-shakeable helpers for building sandboxed genealogy visualization plugins.
+Zero-dependency **OAKS v1** (*Open Ancestry & Kinship Spec*) SDK for building sandboxed genealogy visualization plugins. Includes normative TypeScript protocol types, a runtime manifest validator, JSON Schema, and optional tree-shakeable helpers.
 
 ## Installation
 

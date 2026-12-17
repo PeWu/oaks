@@ -4,7 +4,7 @@ This guide explains how to:
 1. Build a standalone **OAKS v1 host shell** using `@oaksjs/shell` (and optionally `@oaksjs/datasource`), or
 2. **Embed sandboxed OAKS visualization plugins** inside an existing genealogy web application backed by your own API/database.
 
-> **Minimal reference:** The OAKS repository includes a runnable starter shell at `examples/minimal-shell/` (~85 lines of TypeScript, zero UI frameworks).
+> **Minimal reference:** The OAKS repository includes a runnable starter shell at `examples/minimal-shell/` (~55 lines of TypeScript, zero UI frameworks).
 
 ---
 

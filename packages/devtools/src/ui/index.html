@@ -103,7 +103,9 @@
         </label>
 
         <div class="btn-group">
-          <button id="null-root-btn" class="btn" title="Send rootPersonId = null">null Root</button>
+          <button id="null-root-btn" class="btn" title="Send rootPersonId = null">
+            Clear root
+          </button>
           <button
             id="cancel-test-btn"
             class="btn"
@@ -171,21 +173,22 @@
               id="protocol-filter"
               class="filter-input"
               type="text"
-              placeholder="Filter method / id / payload..."
+              placeholder="Filter method / id / payload…"
             />
             <button id="clear-protocol-btn" class="btn">Clear</button>
           </div>
           <div id="protocol-list" class="protocol-list"></div>
-          <pre id="protocol-detail" class="json-viewer">Select a frame to inspect its payload.</pre>
+          <pre id="protocol-detail" class="json-viewer">
+Select a message to inspect its payload.</pre>
         </div>
 
         <div id="tab-settings" class="tab-panel">
           <div class="panel-toolbar">
-            <span class="muted" style="flex: 1">Declared settingsSchema controls</span>
+            <span class="muted" style="flex: 1">Plugin settings</span>
             <button id="reset-settings-btn" class="btn">Reset Defaults</button>
           </div>
           <div id="settings-form" class="settings-form">
-            <p class="muted">Mount a plugin to inspect and edit its declared settingsSchema.</p>
+            <p class="muted">Mount a plugin to inspect and edit its declared settings.</p>
           </div>
           <h4 class="section-heading">Current Settings JSON</h4>
           <pre id="settings-json" class="json-viewer">{}</pre>

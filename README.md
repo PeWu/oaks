@@ -14,7 +14,7 @@ flowchart TB
   end
 
   subgraph sandbox["Sandboxed iframe (sandbox='allow-scripts', srcdoc)"]
-    plugin["<b>Visualization Plugin</b><br/>@oaksjs/plugin · single-file verified JS<br/>CSP: default-src 'none'; script-src 'nonce-…'"]
+    plugin["<b>Visualization Plugin</b><br/>@oaksjs/plugin · verified single-file JS<br/>CSP: default-src 'none'; script-src 'nonce-…'"]
   end
 
   host <-->|"MessageChannel (MessagePort)"| sandbox
@@ -26,7 +26,7 @@ flowchart TB
 - **Channel isolation:** All post-bootstrap communication flows exclusively over a dedicated `MessageChannel` `MessagePort`.
 - **Format negotiation:** Plugins declare preferred data formats (`simple`, `hub`, `gedcom`, `wikitree`); `@oaksjs/shell` automatically negotiates and converts data via its Hub-and-Spoke converter pipeline.
 - **Framework-free SDK:** `@oaksjs/plugin` has zero runtime dependencies (< 2 KB gzipped). `@oaksjs/shell` is plain TypeScript with no UI framework or CSS coupling.
-- **Self-contained workspace:** This directory includes its own `pnpm-workspace.yaml` and has zero dependencies on any files outside `oaks/`.
+- **Self-contained workspace:** Includes its own `pnpm-workspace.yaml` with zero external monorepo dependencies.
 
 ---
 
@@ -47,7 +47,7 @@ flowchart TB
 | :--- | :--- |
 | [`examples/minimal-plugin`](examples/minimal-plugin/) | ~70-line vanilla TypeScript starter plugin showing the root person's name and clickable parent/child links. |
 | [`examples/minimal-react-plugin`](examples/minimal-react-plugin/) | Minimal React starter plugin rendering the exact same view as `minimal-plugin` with JSX components. |
-| [`examples/minimal-shell`](examples/minimal-shell/) | ~85-line zero-chrome host shell with a hardcoded 3-person family that mounts `minimal-plugin` or any valid offline OAKS v1 plugin manifest. |
+| [`examples/minimal-shell`](examples/minimal-shell/) | ~55-line zero-chrome host shell with a hardcoded 3-person family that mounts `minimal-plugin` or any valid offline OAKS v1 plugin manifest. |
 
 ### Tooling & Test Fixtures
 
@@ -72,16 +72,16 @@ flowchart TB
 
 ## Quick Commands
 
-Run from inside `oaks/`:
+Run from the repository root:
 
 ```bash
 # Install dependencies
 pnpm install
 
-# Build core packages (@oaksjs/plugin, @oaksjs/shell, @oaksjs/datasource)
+# Build all packages (@oaksjs/plugin, @oaksjs/shell, @oaksjs/datasource, @oaksjs/devtools)
 pnpm build
 
-# Typecheck all core packages
+# Typecheck all packages
 pnpm typecheck
 
 # Format code with Prettier (or check formatting)
@@ -91,10 +91,10 @@ pnpm format:check
 # Run unit tests (Vitest)
 pnpm test
 
-# Build & run the minimal example plugin + shell (http://localhost:3001/)
+# Build & run the minimal example plugins (minimal-plugin, minimal-react-plugin) + shell (http://localhost:3001/)
 pnpm dev:examples
 
-# Build the minimal example plugin & shell for production
+# Build the minimal example plugins & shell for production
 pnpm build:examples
 
 # Build adversarial fixtures & run Playwright security matrix

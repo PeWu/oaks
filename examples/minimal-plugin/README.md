@@ -15,7 +15,7 @@ It displays only the root person's name (`<h1>`) and clickable links to their pa
 
 ## Build & Typecheck
 
-From `oaks/`:
+From the repository root:
 
 ```bash
 pnpm install
@@ -26,7 +26,7 @@ This builds `@oaksjs/plugin` if needed, typechecks `src/index.ts`, bundles it in
 
 ## Try It
 
-From `oaks/`:
+From the repository root:
 
 ```bash
 pnpm dev:examples
