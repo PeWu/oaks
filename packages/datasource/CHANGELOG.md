@@ -1,5 +1,14 @@
 # @oaksjs/datasource
 
+## 0.2.4
+
+### Patch Changes
+
+- Decode GEDCOM 5.5.1 and 7.0 escaped `@` characters in `GedcomDataSource` (search candidates, web links, media paths) and propagate `gedcomVersion` on returned `GedcomData` payloads.
+- Updated dependencies
+  - @oaksjs/plugin@0.1.3
+  - @oaksjs/shell@0.2.2
+
 ## 0.2.3
 
 ### Patch Changes

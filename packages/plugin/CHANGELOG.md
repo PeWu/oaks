@@ -1,5 +1,11 @@
 # @oaksjs/plugin
 
+## 0.1.3
+
+### Patch Changes
+
+- Add optional `gedcomVersion` field on `GedcomData` to preserve GEDCOM version semantics on partial subgraphs.
+
 ## 0.1.2
 
 ### Patch Changes

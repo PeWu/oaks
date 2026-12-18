@@ -1,5 +1,13 @@
 # @oaksjs/shell
 
+## 0.2.2
+
+### Patch Changes
+
+- Decode GEDCOM 5.5.1 and 7.0 escaped `@` characters in `gedcomToHub()` and export `isGedcom7Version`, `getGedcomVersion`, `isGedcom7`, and `unescapeGedcomText` helpers.
+- Updated dependencies
+  - @oaksjs/plugin@0.1.3
+
 ## 0.2.1
 
 ### Patch Changes
