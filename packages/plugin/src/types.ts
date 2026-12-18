@@ -317,6 +317,11 @@ export interface GedcomData {
   records: GedcomRecord[];
   /** Maps normalized file path / media ID to canonical mediaId for `getMedia`. */
   mediaIndex?: Record<string, string>;
+  /**
+   * Raw GEDCOM version string from `HEAD -> GEDC -> VERS` (e.g. `'5.5.1'`, `'7.0'`),
+   * preserved on partial subgraphs where `HEAD` is omitted.
+   */
+  gedcomVersion?: string;
 }
 
 /** Native WikiTree person profile object (public API fields). */

@@ -9,7 +9,10 @@ import type {
   SubgraphResponse,
 } from '@oaksjs/plugin/types';
 import {
+  getGedcomVersion,
+  isGedcom7Version,
   parseGedcomDateToSimple,
+  unescapeGedcomText,
   type DataSource,
   type DataSourceQueryOptions,
   type MediaAsset,
@@ -133,18 +136,18 @@ function findTag(tree: readonly GedcomRecord[] | undefined, tag: string): Gedcom
 }
 
 /** Returns a record's trimmed value with any `CONC`/`CONT` continuation children applied. */
-function fullValue(entry: GedcomRecord | undefined): string {
+function fullValue(entry: GedcomRecord | undefined, gedcom7 = false): string {
   if (!entry) return '';
   const tree = entry.tree;
   // Fast path: most leaf tags (DATE, PLAC, NAME, FILE) have no CONC/CONT children
   if (!tree || tree.length === 0) {
-    return (entry.data ?? '').trim();
+    return unescapeGedcomText(entry.data ?? '', gedcom7).trim();
   }
-  let text = entry.data ?? '';
+  let text = unescapeGedcomText(entry.data ?? '', gedcom7);
   for (let i = 0; i < tree.length; i++) {
     const child = tree[i]!;
-    if (child.tag === 'CONC') text += child.data ?? '';
-    else if (child.tag === 'CONT') text += `\n${child.data ?? ''}`;
+    if (child.tag === 'CONC') text += unescapeGedcomText(child.data ?? '', gedcom7);
+    else if (child.tag === 'CONT') text += `\n${unescapeGedcomText(child.data ?? '', gedcom7)}`;
   }
   return text.trim();
 }
@@ -215,6 +218,8 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
   readonly isEager = true;
 
   private readonly records: GedcomRecord[];
+  private readonly gedcomVersion?: string;
+  private readonly isGedcom7: boolean;
   private readonly mediaFiles: Map<string, { mimeType: string; bytes: Uint8Array }>;
   private readonly remoteMediaUrls = new Map<string, { url: string; mimeType: string }>();
   private readonly mediaIndex: Record<string, string> = {};
@@ -239,6 +244,8 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
     this.allowCorsProxyFallback = options.allowCorsProxyFallback === true;
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
     this.records = parseGedcomRecords(options.gedcomText);
+    this.gedcomVersion = getGedcomVersion(this.records);
+    this.isGedcom7 = isGedcom7Version(this.gedcomVersion);
 
     // Index companion media by full normalized path and basename fallback
     const basenameCounts = new Map<string, number>();
@@ -278,7 +285,7 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
               pushUnique(fams, pointerToId(child.data));
               break;
             case 'WWW': {
-              const u = fullValue(child);
+              const u = fullValue(child, this.isGedcom7);
               if (/^https?:\/\//i.test(u)) webLinks.push(u);
               break;
             }
@@ -294,14 +301,14 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
               break;
             case 'OBJE': {
               // Index inline OBJE records with remote HTTP(S) FILE URLs
-              const rawFile = fullValue(findTag(child.tree, 'FILE'));
+              const rawFile = fullValue(findTag(child.tree, 'FILE'), this.isGedcom7);
               if (rawFile) this.registerRemoteMedia(rawFile, rawFile);
               break;
             }
           }
         }
 
-        const rawName = fullValue(nameEntry);
+        const rawName = fullValue(nameEntry, this.isGedcom7);
         const displayName = rawName.replace(/\//g, '').replace(/\s+/g, ' ').trim() || id;
 
         // First-tag-wins for DATE/PLAC even if the first occurrence is empty
@@ -319,11 +326,13 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
           }
         }
         const birthDate = birthDateEntry
-          ? parseGedcomDateToSimple(fullValue(birthDateEntry))
+          ? parseGedcomDateToSimple(fullValue(birthDateEntry, this.isGedcom7))
           : undefined;
-        const birthPlace = birthPlacEntry ? fullValue(birthPlacEntry) || undefined : undefined;
+        const birthPlace = birthPlacEntry
+          ? fullValue(birthPlacEntry, this.isGedcom7) || undefined
+          : undefined;
         const deathDate = deathEv
-          ? parseGedcomDateToSimple(fullValue(findTag(deathEv.tree, 'DATE')))
+          ? parseGedcomDateToSimple(fullValue(findTag(deathEv.tree, 'DATE'), this.isGedcom7))
           : undefined;
 
         this.persons.set(id, {
@@ -375,7 +384,7 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
       } else if (rec.tag === 'NOTE' || rec.tag === 'SOUR' || rec.tag === 'OBJE') {
         this.sharedRecords.set(id, rec);
         if (rec.tag === 'OBJE') {
-          const rawFile = fullValue(findTag(rec.tree, 'FILE'));
+          const rawFile = fullValue(findTag(rec.tree, 'FILE'), this.isGedcom7);
           const fileVal = rawFile.replace(/\\/g, '/').toLowerCase();
           if (fileVal) {
             const matched = this.resolveMediaKey(fileVal);
@@ -642,6 +651,7 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
       data: {
         records: this.records,
         mediaIndex: { ...this.mediaIndex },
+        ...(this.gedcomVersion ? { gedcomVersion: this.gedcomVersion } : {}),
       },
       complete: true,
     };
@@ -825,6 +835,7 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
       data: {
         records: out,
         mediaIndex: { ...this.mediaIndex },
+        ...(this.gedcomVersion ? { gedcomVersion: this.gedcomVersion } : {}),
       },
       complete,
     };

@@ -28,6 +28,7 @@ import type {
   WikiTreePerson,
 } from '@oaksjs/plugin/types';
 import { parseGedcomDateToSimple } from './date-parser.js';
+import { isGedcom7, unescapeGedcomText } from './gedcom-text.js';
 
 // ---------------------------------------------------------------------------
 // Format Negotiation
@@ -109,26 +110,26 @@ function findTag(tree: readonly GedcomRecord[] | undefined, tag: string): Gedcom
 }
 
 /** Joins a record's value with any `CONC` (inline) / `CONT` (newline) continuation children. */
-function fullRecordText(entry: GedcomRecord | undefined): string {
+function fullRecordText(entry: GedcomRecord | undefined, gedcom7 = false): string {
   if (!entry) return '';
   const tree = entry.tree;
   if (!tree || tree.length === 0) {
-    return entry.data ?? '';
+    return unescapeGedcomText(entry.data ?? '', gedcom7);
   }
-  let text = entry.data ?? '';
+  let text = unescapeGedcomText(entry.data ?? '', gedcom7);
   for (let i = 0; i < tree.length; i++) {
     const child = tree[i]!;
     if (child.tag === 'CONC') {
-      text += child.data ?? '';
+      text += unescapeGedcomText(child.data ?? '', gedcom7);
     } else if (child.tag === 'CONT') {
-      text += `\n${child.data ?? ''}`;
+      text += `\n${unescapeGedcomText(child.data ?? '', gedcom7)}`;
     }
   }
   return text;
 }
 
-function valueOf(entry: GedcomRecord | undefined): string {
-  return fullRecordText(entry).trim();
+function valueOf(entry: GedcomRecord | undefined, gedcom7 = false): string {
+  return fullRecordText(entry, gedcom7).trim();
 }
 
 function parseSex(raw: string | undefined): Sex {
@@ -155,9 +156,9 @@ function parseGedcomCoord(raw: string | undefined): number | undefined {
   return num;
 }
 
-function parseGedcomName(entry: GedcomRecord): HubName {
+function parseGedcomName(entry: GedcomRecord, gedcom7 = false): HubName {
   // Parse `Given /Surname/ Suffix` via `indexOf` (avoids `split('/')` array allocation)
-  const raw = fullRecordText(entry).trim();
+  const raw = fullRecordText(entry, gedcom7).trim();
   const s1 = raw.indexOf('/');
   let slashGiven: string | undefined;
   let slashSurname: string | undefined;
@@ -213,14 +214,14 @@ function parseGedcomName(entry: GedcomRecord): HubName {
     }
   }
 
-  const prefix = npfxNode ? valueOf(npfxNode) || undefined : undefined;
-  const given = (givnNode ? valueOf(givnNode) : '') || slashGiven;
-  const nickname = nickNode ? valueOf(nickNode) || undefined : undefined;
-  const spfx = spfxNode ? valueOf(spfxNode) || undefined : undefined;
-  const surnTag = (surnNode ? valueOf(surnNode) : '') || slashSurname;
+  const prefix = npfxNode ? valueOf(npfxNode, gedcom7) || undefined : undefined;
+  const given = (givnNode ? valueOf(givnNode, gedcom7) : '') || slashGiven;
+  const nickname = nickNode ? valueOf(nickNode, gedcom7) || undefined : undefined;
+  const spfx = spfxNode ? valueOf(spfxNode, gedcom7) || undefined : undefined;
+  const surnTag = (surnNode ? valueOf(surnNode, gedcom7) : '') || slashSurname;
   const surname = spfx && surnTag ? `${spfx} ${surnTag}` : surnTag;
-  const suffix = (nsfxNode ? valueOf(nsfxNode) : '') || slashSuffix;
-  const type = typeNode ? valueOf(typeNode) || undefined : undefined;
+  const suffix = (nsfxNode ? valueOf(nsfxNode, gedcom7) : '') || slashSuffix;
+  const type = typeNode ? valueOf(typeNode, gedcom7) || undefined : undefined;
 
   let full = '';
   if (prefix) full = prefix;
@@ -259,6 +260,7 @@ const INDI_ATTR_TAG_INDEX: Record<string, number> = {
 export function gedcomToHub(data: GedcomData): HubData {
   const records = data.records;
   const mediaIndex = data.mediaIndex ?? {};
+  const gedcom7 = isGedcom7(data);
 
   const topNotes = new Map<string, HubNote>();
   const topSources = new Map<string, HubSource>();
@@ -281,7 +283,7 @@ export function gedcomToHub(data: GedcomData): HubData {
     const id = pointerToId(rec.pointer);
     if (!id || id === 'VOID') continue;
     if (rec.tag === 'NOTE') {
-      topNotes.set(id, { id, text: fullRecordText(rec).trim() });
+      topNotes.set(id, { id, text: fullRecordText(rec, gedcom7).trim() });
     } else if (rec.tag === 'SOUR') {
       let titlNode: GedcomRecord | undefined;
       let abbrNode: GedcomRecord | undefined;
@@ -309,10 +311,14 @@ export function gedcomToHub(data: GedcomData): HubData {
             break;
         }
       }
-      const title = valueOf(titlNode) || valueOf(abbrNode) || rec.data?.trim() || id;
-      const author = authNode ? valueOf(authNode) || undefined : undefined;
-      const publication = publNode ? valueOf(publNode) || undefined : undefined;
-      const repository = repoNode ? valueOf(repoNode) || undefined : undefined;
+      const title =
+        valueOf(titlNode, gedcom7) ||
+        valueOf(abbrNode, gedcom7) ||
+        unescapeGedcomText(rec.data ?? '', gedcom7).trim() ||
+        id;
+      const author = authNode ? valueOf(authNode, gedcom7) || undefined : undefined;
+      const publication = publNode ? valueOf(publNode, gedcom7) || undefined : undefined;
+      const repository = repoNode ? valueOf(repoNode, gedcom7) || undefined : undefined;
       topSources.set(id, {
         id,
         title,
@@ -340,16 +346,16 @@ export function gedcomToHub(data: GedcomData): HubData {
             break;
         }
       }
-      const filePath = valueOf(fileEntry);
+      const filePath = valueOf(fileEntry, gedcom7);
       const normalized = filePath.replace(/\\/g, '/').toLowerCase();
       const canonicalMediaId = lookupMediaIndex(normalized) ?? lookupMediaIndex(id) ?? id;
       const title =
-        valueOf(recTitl) ||
-        (fileEntry ? valueOf(findTag(fileEntry.tree, 'TITL')) : '') ||
+        valueOf(recTitl, gedcom7) ||
+        (fileEntry ? valueOf(findTag(fileEntry.tree, 'TITL'), gedcom7) : '') ||
         undefined;
       const form =
-        (fileEntry ? valueOf(findTag(fileEntry.tree, 'FORM')) : '') ||
-        valueOf(recForm) ||
+        (fileEntry ? valueOf(findTag(fileEntry.tree, 'FORM'), gedcom7) : '') ||
+        valueOf(recForm, gedcom7) ||
         undefined;
       topMedia.set(canonicalMediaId, {
         id: canonicalMediaId,
@@ -362,7 +368,7 @@ export function gedcomToHub(data: GedcomData): HubData {
 
   const resolvePlace = (placeEntry: GedcomRecord | undefined): HubPlace | undefined => {
     if (!placeEntry) return undefined;
-    const name = valueOf(placeEntry);
+    const name = valueOf(placeEntry, gedcom7);
     if (!name) return undefined;
     let lat: number | undefined;
     let lng: number | undefined;
@@ -407,7 +413,7 @@ export function gedcomToHub(data: GedcomData): HubData {
           out.push(refId);
         }
       } else {
-        const text = fullRecordText(noteTag).trim();
+        const text = fullRecordText(noteTag, gedcom7).trim();
         if (text) {
           const inlineNote: HubNote = { id: nextId('N'), text };
           inlineNotesList.push(inlineNote);
@@ -470,13 +476,13 @@ export function gedcomToHub(data: GedcomData): HubData {
         }
       }
 
-      const page = pageNode ? valueOf(pageNode) || undefined : undefined;
-      const dateStr = valueOf(dataDateNode) || valueOf(dateNode);
+      const page = pageNode ? valueOf(pageNode, gedcom7) || undefined : undefined;
+      const dateStr = valueOf(dataDateNode, gedcom7) || valueOf(dateNode, gedcom7);
       const date = parseGedcomDateToSimple(dateStr);
       const text =
-        valueOf(dataTextNode) ||
-        valueOf(textNode) ||
-        (!sourceId ? fullRecordText(sourTag).trim() || undefined : undefined);
+        valueOf(dataTextNode, gedcom7) ||
+        valueOf(textNode, gedcom7) ||
+        (!sourceId ? fullRecordText(sourTag, gedcom7).trim() || undefined : undefined);
       // GEDCOM QUAY confidence is a single digit '0'..'3' (ASCII 48..51)
       const quayStr = quayNode ? valueOf(quayNode) : '';
       const confidence =
@@ -507,7 +513,7 @@ export function gedcomToHub(data: GedcomData): HubData {
       const refId = extractPointerRef(objeTag.data);
       if (refId !== undefined) {
         const rawObje = rawObjeById.get(refId);
-        const filePath = rawObje ? valueOf(findTag(rawObje.tree, 'FILE')) : '';
+        const filePath = rawObje ? valueOf(findTag(rawObje.tree, 'FILE'), gedcom7) : '';
         const normalized = filePath.replace(/\\/g, '/').toLowerCase();
         const canonical = lookupMediaIndex(normalized) ?? lookupMediaIndex(refId) ?? refId;
         if (!ids.includes(canonical)) ids.push(canonical);
@@ -522,18 +528,18 @@ export function gedcomToHub(data: GedcomData): HubData {
           else if (sub.tag === 'TITL' && !objeTitl) objeTitl = sub;
           else if (sub.tag === 'FORM' && !objeForm) objeForm = sub;
         }
-        const filePath = valueOf(fileEntry);
+        const filePath = valueOf(fileEntry, gedcom7);
         if (!filePath) continue;
         const normalized = filePath.replace(/\\/g, '/').toLowerCase();
         const canonical = lookupMediaIndex(normalized) ?? filePath;
         if (!topMedia.has(canonical)) {
           const title =
-            valueOf(objeTitl) ||
-            (fileEntry ? valueOf(findTag(fileEntry.tree, 'TITL')) : '') ||
+            valueOf(objeTitl, gedcom7) ||
+            (fileEntry ? valueOf(findTag(fileEntry.tree, 'TITL'), gedcom7) : '') ||
             undefined;
           const form =
-            (fileEntry ? valueOf(findTag(fileEntry.tree, 'FORM')) : '') ||
-            valueOf(objeForm) ||
+            (fileEntry ? valueOf(findTag(fileEntry.tree, 'FORM'), gedcom7) : '') ||
+            valueOf(objeForm, gedcom7) ||
             undefined;
           topMedia.set(canonical, {
             id: canonical,
@@ -584,10 +590,10 @@ export function gedcomToHub(data: GedcomData): HubData {
       }
     }
 
-    const date = dateNode ? parseGedcomDateToSimple(valueOf(dateNode)) : undefined;
+    const date = dateNode ? parseGedcomDateToSimple(valueOf(dateNode, gedcom7)) : undefined;
     const place = resolvePlace(placNode);
-    const label = typeNode ? valueOf(typeNode) || undefined : undefined;
-    const rawVal = valueOf(entry);
+    const label = typeNode ? valueOf(typeNode, gedcom7) || undefined : undefined;
+    const rawVal = valueOf(entry, gedcom7);
     const hasConfirmedY = rawVal.length === 1 && (rawVal === 'Y' || rawVal === 'y');
     const description = rawVal && !hasConfirmedY ? rawVal : undefined;
     const notes = extractNotesFromList(noteNodes);
@@ -733,15 +739,17 @@ export function gedcomToHub(data: GedcomData): HubData {
         }
       }
 
-      const primaryName: HubName = nameNodes ? parseGedcomName(nameNodes[0]!) : { full: id };
+      const primaryName: HubName = nameNodes
+        ? parseGedcomName(nameNodes[0]!, gedcom7)
+        : { full: id };
       let alternateNames: HubName[] | undefined;
       if (nameNodes && nameNodes.length > 1) {
         alternateNames = [];
         for (let i = 1; i < nameNodes.length; i++) {
-          alternateNames.push(parseGedcomName(nameNodes[i]!));
+          alternateNames.push(parseGedcomName(nameNodes[i]!, gedcom7));
         }
       }
-      const sex = sexNode ? parseSex(valueOf(sexNode)) : 'U';
+      const sex = sexNode ? parseSex(valueOf(sexNode, gedcom7)) : 'U';
 
       const events: HubEvent[] = [];
       if (eventNodes) {
@@ -758,7 +766,7 @@ export function gedcomToHub(data: GedcomData): HubData {
           if (!bucket) continue;
           for (let i = 0; i < bucket.length; i++) {
             const attrTag = bucket[i]!;
-            const val = valueOf(attrTag);
+            const val = valueOf(attrTag, gedcom7);
             if (!val) continue;
             let typeNode: GedcomRecord | undefined;
             let attrNoteNodes: GedcomRecord[] | undefined;
@@ -771,7 +779,7 @@ export function gedcomToHub(data: GedcomData): HubData {
                 else attrNoteNodes.push(sub);
               }
             }
-            const subtype = typeNode ? valueOf(typeNode) : '';
+            const subtype = typeNode ? valueOf(typeNode, gedcom7) : '';
             const notes = extractNotesFromList(attrNoteNodes);
             const attr: HubAttribute = {
               type: subtype ? `${attrTag.tag}:${subtype}` : attrTag.tag,
@@ -787,7 +795,7 @@ export function gedcomToHub(data: GedcomData): HubData {
       let externalLinks: ExternalLink[] | undefined;
       if (wwwNodes) {
         for (let i = 0; i < wwwNodes.length; i++) {
-          const url = valueOf(wwwNodes[i]!);
+          const url = valueOf(wwwNodes[i]!, gedcom7);
           if (url && /^https?:\/\//i.test(url)) {
             if (!externalLinks) externalLinks = [{ url }];
             else externalLinks.push({ url });

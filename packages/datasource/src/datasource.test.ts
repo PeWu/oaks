@@ -822,4 +822,71 @@ describe('Streaming GEDCOM AST parser (parseGedcomRecords)', () => {
     expect(i1.birthPlace).toBeUndefined();
     ds.dispose();
   });
+
+  it('unescapes GEDCOM 5.5.1 @@ sequences and propagates gedcomVersion on subgraphs', async () => {
+    const ged = [
+      '0 HEAD',
+      '1 GEDC',
+      '2 VERS 5.5.1',
+      '0 @I1@ INDI',
+      '1 NAME Jan @@the Great /Kowalski/',
+      '1 BIRT',
+      '2 DATE 1900',
+      '2 PLAC Cafe @@Warsaw',
+      '1 WWW https://example.com/@@jan',
+      '1 NOTE Reach me at jan@@example.com',
+      '2 CONT @@social',
+      '0 TRLR',
+    ].join('\n');
+
+    const ds = new GedcomDataSource({ id: 'g551', label: 'G551', gedcomText: ged });
+    const candidate = ds.getSearchablePeople().find((c) => c.id === 'I1')!;
+    expect(candidate.name).toBe('Jan @the Great Kowalski');
+    expect(candidate.birthPlace).toBe('Cafe @Warsaw');
+    expect(ds.getPersonWebLinks('I1')).toEqual(['https://example.com/@jan']);
+
+    const sub = await ds.getPeople({ ids: ['I1'] });
+    expect(sub.data.gedcomVersion).toBe('5.5.1');
+    const hub = convertSubgraph(sub, 'hub').data;
+    expect(hub.people[0]!.primaryName.full).toBe('Jan @the Great Kowalski');
+    expect(hub.people[0]!.notes?.[0]).toMatchObject({
+      text: 'Reach me at jan@example.com\n@social',
+    });
+    ds.dispose();
+  });
+
+  it('propagates GEDCOM 7.0 version on partial subgraphs so mid-line @@ is preserved', async () => {
+    const ged = [
+      '0 HEAD',
+      '1 GEDC',
+      '2 VERS 7.0',
+      '0 @I1@ INDI',
+      '1 NAME @@Lead /Smith/',
+      '1 BIRT',
+      '2 PLAC Room@@42',
+      '1 NOTE @@start with user@example.com and mid@@kept',
+      '2 CONT @@line2',
+      '0 TRLR',
+    ].join('\n');
+
+    const ds = new GedcomDataSource({ id: 'g70', label: 'G70', gedcomText: ged });
+    const candidate = ds.getSearchablePeople().find((c) => c.id === 'I1')!;
+    expect(candidate.name).toBe('@Lead Smith');
+    expect(candidate.birthPlace).toBe('Room@@42');
+
+    // Partial subgraph omits HEAD, so gedcomVersion must carry 7.0 semantics
+    const sub = await ds.getPeople({ ids: ['I1'] });
+    expect(sub.data.records.some((r) => r.tag === 'HEAD')).toBe(false);
+    expect(sub.data.gedcomVersion).toBe('7.0');
+    const hub = convertSubgraph(sub, 'hub').data;
+    expect(hub.people[0]!.primaryName.full).toBe('@Lead Smith');
+    expect(hub.people[0]!.events[0]).toMatchObject({ place: { name: 'Room@@42' } });
+    expect(hub.people[0]!.notes?.[0]).toMatchObject({
+      text: '@start with user@example.com and mid@@kept\n@line2',
+    });
+
+    const all = await ds.getAll();
+    expect(all.data.gedcomVersion).toBe('7.0');
+    ds.dispose();
+  });
 });
