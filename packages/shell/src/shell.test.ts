@@ -19,6 +19,12 @@ import {
   buildSrcdocHtml,
 } from './csp.js';
 import { parseGedcomDateToSimple } from './date-parser.js';
+import {
+  getGedcomVersion,
+  isGedcom7,
+  isGedcom7Version,
+  unescapeGedcomText,
+} from './gedcom-text.js';
 import type { DataSource } from './datasource-interface.js';
 import { validateAndOpenPersonLink } from './link-validator.js';
 import { MediaProxy } from './media-proxy.js';
@@ -563,5 +569,173 @@ describe('External link validation, MediaProxy LRU, RateLimiter & Hybrid Search'
     const results = await Promise.all([1, 2, 3].map((n) => limiter.schedule(async () => n * 2)));
     expect(results).toEqual([2, 4, 6]);
     limiter.dispose();
+  });
+});
+
+describe('GEDCOM @ unescaping', () => {
+  it('detects GEDCOM 5.5.1 vs 7.0 versions from HEAD or GedcomData.gedcomVersion', () => {
+    expect(isGedcom7Version(undefined)).toBe(false);
+    expect(isGedcom7Version('5.5.1')).toBe(false);
+    expect(isGedcom7Version('7.0')).toBe(true);
+    expect(isGedcom7Version('7.0.14')).toBe(true);
+
+    const head551 = {
+      level: 0,
+      pointer: '',
+      tag: 'HEAD',
+      data: '',
+      tree: [
+        {
+          level: 1,
+          pointer: '',
+          tag: 'GEDC',
+          data: '',
+          tree: [{ level: 2, pointer: '', tag: 'VERS', data: '5.5.1', tree: [] }],
+        },
+      ],
+    };
+    const head70 = {
+      level: 0,
+      pointer: '',
+      tag: 'HEAD',
+      data: '',
+      tree: [
+        {
+          level: 1,
+          pointer: '',
+          tag: 'GEDC',
+          data: '',
+          tree: [{ level: 2, pointer: '', tag: 'VERS', data: '7.0', tree: [] }],
+        },
+      ],
+    };
+
+    expect(getGedcomVersion([head551])).toBe('5.5.1');
+    expect(isGedcom7([head551])).toBe(false);
+    expect(getGedcomVersion([head70])).toBe('7.0');
+    expect(isGedcom7([head70])).toBe(true);
+    expect(isGedcom7([])).toBe(false);
+    expect(isGedcom7({ records: [], gedcomVersion: '7.0' })).toBe(true);
+    expect(isGedcom7({ records: [], gedcomVersion: '5.5.1' })).toBe(false);
+  });
+
+  it('unescapes @ according to GEDCOM 5.5.1 and 7.0 rules', () => {
+    // GEDCOM 5.5.1: every @@ -> @
+    expect(unescapeGedcomText('user@@example.com', false)).toBe('user@example.com');
+    expect(unescapeGedcomText('@@leading and mid@@text', false)).toBe('@leading and mid@text');
+    expect(unescapeGedcomText('@@@@', false)).toBe('@@');
+    expect(unescapeGedcomText('@#DJULIAN@ 15 MAR 1750', false)).toBe('@#DJULIAN@ 15 MAR 1750');
+
+    // GEDCOM 7.0: only leading @@ -> @
+    expect(unescapeGedcomText('@@leading', true)).toBe('@leading');
+    expect(unescapeGedcomText('@@@triple', true)).toBe('@@triple');
+    expect(unescapeGedcomText('user@example.com', true)).toBe('user@example.com');
+    expect(unescapeGedcomText('mid@@kept', true)).toBe('mid@@kept');
+  });
+
+  it('decodes GEDCOM 5.5.1 escaped @ in gedcomToHub without confusing literal text for pointers', () => {
+    const data: GedcomData = {
+      gedcomVersion: '5.5.1',
+      records: [
+        {
+          level: 0,
+          pointer: '@N1@',
+          tag: 'NOTE',
+          data: 'Contact: alice@@example.com',
+          tree: [
+            { level: 1, pointer: '', tag: 'CONT', data: '@@handle on social', tree: [] },
+            { level: 1, pointer: '', tag: 'CONC', data: ' (cc bob@@example.com)', tree: [] },
+          ],
+        },
+        {
+          level: 0,
+          pointer: '@S1@',
+          tag: 'SOUR',
+          data: '',
+          tree: [{ level: 1, pointer: '', tag: 'TITL', data: 'Archive @@Warsaw', tree: [] }],
+        },
+        {
+          level: 0,
+          pointer: '@I1@',
+          tag: 'INDI',
+          data: '',
+          tree: [
+            {
+              level: 1,
+              pointer: '',
+              tag: 'NAME',
+              data: 'Alice /Smith/',
+              tree: [{ level: 2, pointer: '', tag: 'NICK', data: '@@ally', tree: [] }],
+            },
+            {
+              level: 1,
+              pointer: '',
+              tag: 'BIRT',
+              data: '',
+              tree: [{ level: 2, pointer: '', tag: 'PLAC', data: 'House @@Main St', tree: [] }],
+            },
+            { level: 1, pointer: '', tag: 'OCCU', data: 'Engineer @@Acme', tree: [] },
+            { level: 1, pointer: '', tag: 'WWW', data: 'https://example.com/@@alice', tree: [] },
+            { level: 1, pointer: '', tag: 'NOTE', data: '@N1@', tree: [] },
+            // Escaped literal "@N1@" must stay an inline note, not resolve as pointer to @N1@
+            { level: 1, pointer: '', tag: 'NOTE', data: '@@N1@@', tree: [] },
+            {
+              level: 1,
+              pointer: '',
+              tag: 'SOUR',
+              data: '@S1@',
+              tree: [{ level: 2, pointer: '', tag: 'PAGE', data: 'p. @@12', tree: [] }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const hub = gedcomToHub(data);
+    const person = hub.people[0]!;
+    expect(person.primaryName.nickname).toBe('@ally');
+    expect(person.events[0]).toMatchObject({ place: { name: 'House @Main St' } });
+    expect(person.attributes?.[0]?.value).toBe('Engineer @Acme');
+    expect(person.externalLinks?.[0]?.url).toBe('https://example.com/@alice');
+    expect(hub.sources?.[0]?.title).toBe('Archive @Warsaw');
+    expect(person.citations?.[0]).toMatchObject({ page: 'p. @12' });
+
+    // First note is a reference to @N1@, second is an inline literal "@N1@"
+    expect(person.notes?.[0]).toBe('N1');
+    expect(person.notes?.[1]).toMatchObject({ text: '@N1@' });
+    const sharedNote = hub.notes?.find((n) => n.id === 'N1');
+    expect(sharedNote?.text).toBe(
+      'Contact: alice@example.com\n@handle on social (cc bob@example.com)',
+    );
+  });
+
+  it('decodes GEDCOM 7.0 leading @@ while preserving mid-line @ and @@ in gedcomToHub', () => {
+    const data: GedcomData = {
+      gedcomVersion: '7.0',
+      records: [
+        {
+          level: 0,
+          pointer: '@I1@',
+          tag: 'INDI',
+          data: '',
+          tree: [
+            { level: 1, pointer: '', tag: 'NAME', data: 'Bob /Jones/', tree: [] },
+            {
+              level: 1,
+              pointer: '',
+              tag: 'NOTE',
+              data: '@@leading line with user@example.com and literal@@pair',
+              tree: [{ level: 2, pointer: '', tag: 'CONT', data: '@@second line', tree: [] }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const hub = gedcomToHub(data);
+    const note = hub.people[0]?.notes?.[0];
+    expect(note).toMatchObject({
+      text: '@leading line with user@example.com and literal@@pair\n@second line',
+    });
   });
 });

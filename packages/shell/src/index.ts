@@ -4,6 +4,7 @@ export * from './crypto.js';
 export * from './csp.js';
 export * from './bundle-loader.js';
 export * from './date-parser.js';
+export * from './gedcom-text.js';
 export * from './converters.js';
 export * from './rate-limiter.js';
 export * from './media-proxy.js';
