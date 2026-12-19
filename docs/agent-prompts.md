@@ -18,9 +18,10 @@ Create a new standalone OAKS v1 visualization plugin in `pedigree-list-plugin/` 
 - Format: `'simple'`, offline-enforced (`networkAccess: []`), declaring only the query capabilities it uses.
 - Functionality:
   1. Displays the root person's full name and birth/death years, followed by a collapsible or indented ancestor list up to `generations` (default `3`, configurable via `settingsSchema` `number` field from `1` to `6`).
-  2. Clicking any ancestor calls `ctx.setRootPerson(person.id)` to re-center the list on them.
-  3. Supports `'svg'` export via `onExport('svg')` rendering the visible pedigree list as a clean standalone SVG (escaping all person text safely).
-  4. Handles `onRootPersonChange`, `onSettingsChange`, `rootPersonId === null`, missing dates, and out-of-order/cancelled async renders safely (no `innerHTML` with untrusted person data; catch `OaksProtocolError` with `code === 'CANCELLED'`).
+  2. Single-clicking a person calls `ctx.selectPerson(person.id)` and visually highlights them (also honoring `onSelectedPersonChange`); double-clicking (or clicking a visible "Set as root" action) calls `ctx.setRootPerson(person.id)`.
+  3. Supports light/dark themes (`init.theme` and `onThemeChange` via `applyOaksTheme` / `--oaks-*` CSS variables), `onLocaleChange` (re-emitting `settingsSchema`), and follows the UX Design Guidelines in `plugin-authoring.md` (most impactful settings first, `type: 'number'` for counts, centered empty states, accessible focus rings).
+  4. Supports `'svg'` export via `onExport('svg')` rendering the visible pedigree list as a clean standalone SVG (escaping all person text safely).
+  5. Handles `onRootPersonChange`, `onSettingsChange`, `rootPersonId === null`, missing dates, and out-of-order/cancelled async renders safely (no `innerHTML` with untrusted person data; catch `OaksProtocolError` with `code === 'CANCELLED'`).
 - Verify:
   1. `npm run typecheck`, `npm run build` (`oaks pack`), and `npm run validate` (`oaks validate`) all pass cleanly.
   2. Start `npx oaks dev --no-watch --port 4173` and verify in a headless browser (Playwright — wait for `#status-pill.status-ready`, not `networkidle`) that the plugin renders inside `<iframe sandbox="allow-scripts">` with zero console or Content Security Policy (CSP) errors and re-roots when clicking an ancestor.

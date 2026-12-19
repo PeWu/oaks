@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { OaksProtocolError } from './client.js';
 import {
+  OAKS_THEME_CSS,
   blobUrlToDataUrl,
   createMediaCache,
   createRenderController,
@@ -155,5 +156,15 @@ describe('@oaksjs/plugin/helpers', () => {
         throw new Error('real failure');
       }),
     ).rejects.toThrow('real failure');
+  });
+
+  it('defines light and dark --oaks-* theme tokens and chrome primitives', () => {
+    expect(OAKS_THEME_CSS).toContain('--oaks-bg:');
+    expect(OAKS_THEME_CSS).toContain('--oaks-canvas:');
+    expect(OAKS_THEME_CSS).toContain('--oaks-accent:');
+    expect(OAKS_THEME_CSS).toContain('[data-theme="dark"]');
+    expect(OAKS_THEME_CSS).toContain('color-scheme: dark');
+    expect(OAKS_THEME_CSS).toContain('.oaks-toolbar');
+    expect(OAKS_THEME_CSS).toContain('.oaks-selection-pill');
   });
 });

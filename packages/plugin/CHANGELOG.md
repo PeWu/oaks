@@ -1,5 +1,11 @@
 # @oaksjs/plugin
 
+## 0.1.4
+
+### Patch Changes
+
+- Add optional `--oaks-*` light/dark theme tokens (`OAKS_THEME_CSS`, `applyOaksTheme`) and consistent UI chrome helpers (`createCanvasToolbar`, `createSelectionPill`, `createNoticeBanner`, `createEmptyState`) to `@oaksjs/plugin/helpers`.
+
 ## 0.1.3
 
 ### Patch Changes

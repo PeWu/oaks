@@ -13,6 +13,7 @@ import type {
   SimpleEvent,
   SimpleFamily,
   SimpleIndividual,
+  ThemeMode,
 } from './types.js';
 
 // ---------------------------------------------------------------------------
@@ -964,4 +965,384 @@ export async function svgToPngArrayBuffer(
   } finally {
     URL.revokeObjectURL(url);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Theme Tokens & Consistent Plugin Chrome Helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Standard OAKS light/dark CSS custom properties (`--oaks-*`) and focus/chrome
+ * primitives. Injected idempotently by `applyOaksTheme()` so plugins render
+ * consistently in both `srcdoc` shells and Vite dev mode.
+ */
+export const OAKS_THEME_CSS = `:root {
+  color-scheme: light;
+  --oaks-bg: #ffffff;
+  --oaks-canvas: #f8fafc;
+  --oaks-surface: rgba(255, 255, 255, 0.94);
+  --oaks-surface-hover: #f1f5f9;
+  --oaks-text: #0f172a;
+  --oaks-text-muted: #64748b;
+  --oaks-border: #e2e8f0;
+  --oaks-border-strong: #cbd5e1;
+  --oaks-accent: #2563eb;
+  --oaks-accent-soft: rgba(37, 99, 235, 0.14);
+  --oaks-accent-text: #1d4ed8;
+  --oaks-shadow: 0 2px 12px rgba(15, 23, 42, 0.1);
+  --oaks-warn-bg: #fffbeb;
+  --oaks-warn-border: #f59e0b;
+  --oaks-warn-text: #92400e;
+  --oaks-info-bg: #eff6ff;
+  --oaks-info-border: #bfdbfe;
+  --oaks-info-text: #1e40af;
+  --oaks-radius: 8px;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --oaks-bg: #0f172a;
+  --oaks-canvas: #0f172a;
+  --oaks-surface: rgba(30, 41, 59, 0.94);
+  --oaks-surface-hover: #334155;
+  --oaks-text: #f1f5f9;
+  --oaks-text-muted: #94a3b8;
+  --oaks-border: #334155;
+  --oaks-border-strong: #475569;
+  --oaks-accent: #60a5fa;
+  --oaks-accent-soft: rgba(96, 165, 250, 0.2);
+  --oaks-accent-text: #93c5fd;
+  --oaks-shadow: 0 2px 14px rgba(0, 0, 0, 0.45);
+  --oaks-warn-bg: #292014;
+  --oaks-warn-border: #d97706;
+  --oaks-warn-text: #fcd34d;
+  --oaks-info-bg: #172554;
+  --oaks-info-border: #1d4ed8;
+  --oaks-info-text: #bfdbfe;
+}
+.oaks-toolbar {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--oaks-radius);
+  background: var(--oaks-surface);
+  border: 1px solid var(--oaks-border-strong);
+  box-shadow: var(--oaks-shadow);
+}
+.oaks-toolbar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--oaks-text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.oaks-toolbar-btn:hover {
+  background: var(--oaks-surface-hover);
+}
+.oaks-toolbar-btn:focus-visible,
+.oaks-pill-btn:focus-visible,
+.oaks-notice-close:focus-visible {
+  outline: 2px solid var(--oaks-accent);
+  outline-offset: 1px;
+}
+.oaks-selection-pill {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(360px, calc(100% - 160px));
+  padding: 6px 10px;
+  border-radius: var(--oaks-radius);
+  background: var(--oaks-surface);
+  border: 1px solid var(--oaks-border-strong);
+  box-shadow: var(--oaks-shadow);
+  color: var(--oaks-text);
+  font-size: 12.5px;
+}
+.oaks-selection-pill[hidden],
+.oaks-notice[hidden],
+.oaks-empty[hidden] {
+  display: none !important;
+}
+.oaks-pill-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.oaks-pill-meta {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--oaks-text-muted);
+}
+.oaks-pill-btn {
+  flex: 0 0 auto;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--oaks-accent);
+  background: var(--oaks-accent-soft);
+  color: var(--oaks-accent-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.oaks-pill-btn:hover {
+  background: var(--oaks-accent);
+  color: #ffffff;
+}
+.oaks-notice {
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(520px, calc(100% - 28px));
+  padding: 6px 10px 6px 12px;
+  border-radius: var(--oaks-radius);
+  background: var(--oaks-info-bg);
+  border: 1px solid var(--oaks-info-border);
+  color: var(--oaks-info-text);
+  font-size: 12px;
+  line-height: 1.35;
+  box-shadow: var(--oaks-shadow);
+}
+.oaks-notice-close {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.oaks-notice-close:hover {
+  background: rgba(128, 128, 128, 0.18);
+}
+.oaks-empty {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--oaks-text-muted);
+  pointer-events: none;
+}
+`;
+
+/**
+ * Applies the active OAKS theme (`'light'` or `'dark'`) to `document.documentElement`
+ * and idempotently injects the standard `--oaks-*` CSS variables and chrome styles.
+ */
+export function applyOaksTheme(theme: ThemeMode): void {
+  const mode: ThemeMode = theme === 'dark' ? 'dark' : 'light';
+  injectStyle(OAKS_THEME_CSS, 'oaks-theme-tokens');
+  document.documentElement.dataset.theme = mode;
+  document.documentElement.style.colorScheme = mode;
+}
+
+export interface CanvasToolbarLabels {
+  zoomOut: string;
+  zoomFit: string;
+  zoomIn: string;
+}
+
+export interface CanvasToolbarOptions {
+  labels: CanvasToolbarLabels;
+  onZoomOut: () => void;
+  onFit: () => void;
+  onZoomIn: () => void;
+}
+
+export interface CanvasToolbarHandle {
+  element: HTMLDivElement;
+  setLabels(labels: CanvasToolbarLabels): void;
+}
+
+/** Creates a consistent bottom-right pan/zoom toolbar (`−`, `⤢`, `+`). */
+export function createCanvasToolbar(options: CanvasToolbarOptions): CanvasToolbarHandle {
+  const el = document.createElement('div');
+  el.className = 'oaks-toolbar';
+
+  const outBtn = document.createElement('button');
+  outBtn.type = 'button';
+  outBtn.className = 'oaks-toolbar-btn';
+  outBtn.textContent = '−';
+  outBtn.addEventListener('click', options.onZoomOut);
+
+  const fitBtn = document.createElement('button');
+  fitBtn.type = 'button';
+  fitBtn.className = 'oaks-toolbar-btn';
+  fitBtn.textContent = '⤢';
+  fitBtn.addEventListener('click', options.onFit);
+
+  const inBtn = document.createElement('button');
+  inBtn.type = 'button';
+  inBtn.className = 'oaks-toolbar-btn';
+  inBtn.textContent = '+';
+  inBtn.addEventListener('click', options.onZoomIn);
+
+  const setLabels = (labels: CanvasToolbarLabels) => {
+    outBtn.title = labels.zoomOut;
+    outBtn.setAttribute('aria-label', labels.zoomOut);
+    fitBtn.title = labels.zoomFit;
+    fitBtn.setAttribute('aria-label', labels.zoomFit);
+    inBtn.title = labels.zoomIn;
+    inBtn.setAttribute('aria-label', labels.zoomIn);
+  };
+
+  setLabels(options.labels);
+  el.append(outBtn, fitBtn, inBtn);
+  return { element: el, setLabels };
+}
+
+export interface SelectionPillState {
+  label: string;
+  meta?: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}
+
+export interface SelectionPillHandle {
+  element: HTMLDivElement;
+  update(state: SelectionPillState | null): void;
+}
+
+/** Creates a consistent bottom-left selection & re-root pill for canvas visualizations. */
+export function createSelectionPill(): SelectionPillHandle {
+  const el = document.createElement('div');
+  el.className = 'oaks-selection-pill';
+  el.hidden = true;
+
+  return {
+    element: el,
+    update(state) {
+      if (!state) {
+        el.hidden = true;
+        el.replaceChildren();
+        return;
+      }
+      el.replaceChildren();
+      const labelEl = document.createElement('span');
+      labelEl.className = 'oaks-pill-label';
+      labelEl.textContent = state.label;
+      el.append(labelEl);
+
+      if (state.meta) {
+        const metaEl = document.createElement('span');
+        metaEl.className = 'oaks-pill-meta';
+        metaEl.textContent = state.meta;
+        el.append(metaEl);
+      }
+
+      if (state.actionLabel && state.onAction) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'oaks-pill-btn';
+        btn.textContent = state.actionLabel;
+        btn.addEventListener('click', state.onAction);
+        el.append(btn);
+      }
+
+      el.hidden = false;
+    },
+  };
+}
+
+export interface NoticeBannerHandle {
+  element: HTMLDivElement;
+  show(message: string, dismissLabel: string): void;
+  hide(): void;
+  isDismissed(): boolean;
+  resetDismissed(): void;
+}
+
+/** Creates a consistent dismissible top-left status/partial-dataset banner. */
+export function createNoticeBanner(): NoticeBannerHandle {
+  const el = document.createElement('div');
+  el.className = 'oaks-notice';
+  el.setAttribute('role', 'status');
+  el.hidden = true;
+  let dismissed = false;
+
+  return {
+    element: el,
+    show(message, dismissLabel) {
+      if (dismissed) {
+        el.hidden = true;
+        return;
+      }
+      el.replaceChildren();
+      const textEl = document.createElement('span');
+      textEl.textContent = message;
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'oaks-notice-close';
+      closeBtn.textContent = '×';
+      closeBtn.title = dismissLabel;
+      closeBtn.setAttribute('aria-label', dismissLabel);
+      closeBtn.addEventListener('click', () => {
+        dismissed = true;
+        el.hidden = true;
+      });
+      el.append(textEl, closeBtn);
+      el.hidden = false;
+    },
+    hide() {
+      el.hidden = true;
+    },
+    isDismissed() {
+      return dismissed;
+    },
+    resetDismissed() {
+      dismissed = false;
+    },
+  };
+}
+
+export interface EmptyStateHandle {
+  element: HTMLDivElement;
+  show(message: string): void;
+  hide(): void;
+}
+
+/** Creates a consistent centered empty/loading state overlay. */
+export function createEmptyState(): EmptyStateHandle {
+  const el = document.createElement('div');
+  el.className = 'oaks-empty';
+  el.hidden = true;
+
+  return {
+    element: el,
+    show(message) {
+      el.textContent = message;
+      el.hidden = false;
+    },
+    hide() {
+      el.hidden = true;
+    },
+  };
 }

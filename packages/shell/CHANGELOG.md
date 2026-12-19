@@ -1,5 +1,13 @@
 # @oaksjs/shell
 
+## 0.2.3
+
+### Patch Changes
+
+- Inject baseline light/dark `--oaks-*` CSS custom properties and `color-scheme` into `buildSrcdocHtml()` so all sandboxed plugin iframes share consistent theme tokens.
+- Updated dependencies
+  - @oaksjs/plugin@0.1.4
+
 ## 0.2.2
 
 ### Patch Changes

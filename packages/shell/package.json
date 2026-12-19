@@ -1,6 +1,6 @@
 {
   "name": "@oaksjs/shell",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "OAKS v1 host runtime: srcdoc/CSP sandbox, SHA-256 verifier, MessageChannel host, converters, media/export/link mediators, and hybrid search",
   "type": "module",
   "license": "Apache-2.0",
