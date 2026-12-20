@@ -2,19 +2,25 @@ import { describe, expect, it, vi } from 'vitest';
 import { OaksProtocolError } from './client.js';
 import {
   OAKS_THEME_CSS,
+  autoMountPlugin,
   blobUrlToDataUrl,
   createMediaCache,
   createRenderController,
   escapeHtml,
   escapeXml,
   formatLifespan,
+  formatPersonDisplayName,
   formatSimpleDate,
   formatYear,
   indexSimpleData,
   isCancelledError,
+  isColorDark,
   isPartialSubgraph,
   mergeSettings,
   mergeSimpleData,
+  sanitizeCssColor,
+  sanitizeSex,
+  wrapSvgPrintHtml,
 } from './helpers.js';
 import type { SimpleData } from './types.js';
 
@@ -163,6 +169,7 @@ describe('@oaksjs/plugin/helpers', () => {
   it('defines light and dark --oaks-* theme tokens and chrome primitives', () => {
     expect(OAKS_THEME_CSS).toContain('--oaks-bg:');
     expect(OAKS_THEME_CSS).toContain('--oaks-canvas:');
+    expect(OAKS_THEME_CSS).toContain('--oaks-surface-solid:');
     expect(OAKS_THEME_CSS).toContain('--oaks-accent:');
     expect(OAKS_THEME_CSS).toContain('[data-theme="dark"]');
     expect(OAKS_THEME_CSS).toContain('color-scheme: dark');
@@ -170,6 +177,50 @@ describe('@oaksjs/plugin/helpers', () => {
     expect(OAKS_THEME_CSS).toContain('.oaks-selection-pill');
     expect(OAKS_THEME_CSS).toContain('[data-theme="dark"] .oaks-pill-btn:hover');
     expect(OAKS_THEME_CSS).toContain('@media (max-width: 420px)');
+    expect(OAKS_THEME_CSS).toContain('flex-wrap: wrap');
+    expect(OAKS_THEME_CSS).toContain('.oaks-notice-inline');
+  });
+
+  it('skips autoMountPlugin under Vitest and sanitizes display names, sex, CSS colors, luminance, and print HTML', () => {
+    const factory = vi.fn(() => ({
+      onInit: () => ({ settingsSchema: { sections: [] }, supportedExports: [] }),
+    }));
+    expect(autoMountPlugin(factory)).toBeNull();
+    expect(factory).not.toHaveBeenCalled();
+
+    expect(formatPersonDisplayName({ name: { full: 'Ada Lovelace' } })).toBe('Ada Lovelace');
+    expect(formatPersonDisplayName({ name: { full: '', given: 'Ada', surname: 'Byron' } })).toBe(
+      'Ada Byron',
+    );
+    expect(formatPersonDisplayName({ name: { full: '  ' } }, 'Unknown')).toBe('Unknown');
+    expect(formatPersonDisplayName(null)).toBe('N.N.');
+
+    expect(sanitizeSex('M')).toBe('M');
+    expect(sanitizeSex('f')).toBe('F');
+    expect(sanitizeSex('X')).toBe('X');
+    expect(sanitizeSex('invalid')).toBe('U');
+    expect(sanitizeSex(123)).toBe('U');
+
+    expect(sanitizeCssColor('#1e293b', '#fff')).toBe('#1e293b');
+    expect(sanitizeCssColor('rgb(15, 23, 42)', '#fff')).toBe('rgb(15, 23, 42)');
+    expect(sanitizeCssColor('var(--oaks-bg)', '#fff')).toBe('var(--oaks-bg)');
+    expect(sanitizeCssColor('red; background: url(https://evil.test)', '#fff')).toBe('#fff');
+    expect(sanitizeCssColor(undefined, '#fff')).toBe('#fff');
+
+    expect(isColorDark('#0f172a')).toBe(true);
+    expect(isColorDark('#ffffff')).toBe(false);
+    expect(isColorDark('rgb(10, 10, 10)')).toBe(true);
+    expect(isColorDark('rgb(240, 240, 240)')).toBe(false);
+
+    const html = wrapSvgPrintHtml('<svg><text>Hi</text></svg>', {
+      title: 'Tree <A & B>',
+      locale: 'pl',
+      orientation: 'portrait',
+    });
+    expect(html).toContain('lang="pl"');
+    expect(html).toContain('<title>Tree &lt;A &amp; B&gt;</title>');
+    expect(html).toContain('size: portrait');
+    expect(html).toContain('<svg><text>Hi</text></svg>');
   });
 
   it('merges incoming settings onto defaults so omitted keys reset cleanly', () => {

@@ -275,6 +275,16 @@ test('sandbox blocks top/parent DOM, cookies, localStorage, window.open, parser 
   expect(printRes.sandbox).not.toContain('allow-scripts');
   expect(printRes.parentXss).toBe(false);
 
+  // Verify commented <head> CSP bypass payload has zero egress
+  const bypassRes = await page.evaluate(
+    (collector) =>
+      (window as any).__OAKS_HARNESS__.printRawHtml(
+        `<!-- <head> --><img src="${collector}/print-comment-head-bypass">`,
+      ),
+    collectorOrigin,
+  );
+  expect(bypassRes.sandbox).toBe('allow-same-origin allow-modals');
+
   await page.waitForTimeout(400);
   expect(collectorHits).toEqual([]);
 });

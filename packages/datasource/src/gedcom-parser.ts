@@ -311,16 +311,19 @@ export function parseGedcomRecords(gedcomText: string): GedcomRecord[] {
             tag = internTag(gedcomText, tagStart, i);
           } else if (gedcomText.charCodeAt(i) === 32) {
             tag = internTag(gedcomText, tagStart, i);
-            i++; // skip delimiter space
-            // Match `parse-gedcom`'s `match[4].trimLeft()` semantics
-            while (i < lineEnd) {
-              const c = gedcomText.charCodeAt(i);
-              if (c === 32 || c === 9 || c === 11 || c === 12) {
-                i++;
-              } else if (c >= 128 && isUnicodeWhitespace(c)) {
-                i++;
-              } else {
-                break;
+            i++; // skip single delimiter space
+            // GEDCOM 5.5.1 CONC/CONT lines preserve any leading spaces beyond the single delimiter
+            if (tag !== 'CONC' && tag !== 'CONT') {
+              // Match `parse-gedcom`'s `match[4].trimLeft()` semantics for other tags
+              while (i < lineEnd) {
+                const c = gedcomText.charCodeAt(i);
+                if (c === 32 || c === 9 || c === 11 || c === 12) {
+                  i++;
+                } else if (c >= 128 && isUnicodeWhitespace(c)) {
+                  i++;
+                } else {
+                  break;
+                }
               }
             }
             if (i < lineEnd) {
@@ -344,7 +347,12 @@ export function parseGedcomRecords(gedcomText: string): GedcomRecord[] {
       level = parseInt(m[1]!, 10);
       pointer = m[2]!.trim();
       tag = m[3]!.trim();
-      data = m[4]!.trimStart();
+      data =
+        tag === 'CONC' || tag === 'CONT'
+          ? m[4]!.startsWith(' ')
+            ? m[4]!.slice(1)
+            : m[4]!
+          : m[4]!.trimStart();
     }
 
     // Keep monomorphic property shape on every node (no later `delete` mutations)

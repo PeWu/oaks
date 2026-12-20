@@ -94,6 +94,7 @@ export interface OaksPluginCallbacks<F extends DataFormat = DataFormat> {
     format: ExportFormat,
     options: ExportOptions | undefined,
     ctx: OaksPluginContext<F>,
+    signal?: AbortSignal,
   ) => ExportResult | Promise<ExportResult>;
   onDestroy?: () => void;
 }
@@ -142,6 +143,7 @@ export function createPlugin<F extends DataFormat = DataFormat>(
   let seq = 0;
   let currentInit: InitPayload | null = null;
   const pending = new Map<string, PendingRpc>();
+  const activeExports = new Map<string, AbortController>();
   const trackedObjectUrls = new Set<string>();
   let windowMessageListener: ((ev: MessageEvent) => void) | null = null;
 
@@ -285,8 +287,26 @@ export function createPlugin<F extends DataFormat = DataFormat>(
         });
         return;
       }
+      const exportAbort = new AbortController();
+      activeExports.set(msg.requestId, exportAbort);
       try {
-        const result = await callbacks.onExport(msg.params.format, msg.params.options, ctx);
+        const result = await callbacks.onExport(
+          msg.params.format,
+          msg.params.options,
+          ctx,
+          exportAbort.signal,
+        );
+        if (exportAbort.signal.aborted) {
+          post({
+            kind: 'response',
+            requestId: msg.requestId,
+            payload: {
+              ok: false,
+              error: { code: 'CANCELLED', message: 'Export cancelled' },
+            },
+          });
+          return;
+        }
         const transfer: Transferable[] = result.data instanceof ArrayBuffer ? [result.data] : [];
         post(
           {
@@ -297,15 +317,41 @@ export function createPlugin<F extends DataFormat = DataFormat>(
           transfer,
         );
       } catch (err) {
+        if (
+          exportAbort.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
+          post({
+            kind: 'response',
+            requestId: msg.requestId,
+            payload: {
+              ok: false,
+              error: { code: 'CANCELLED', message: 'Export cancelled' },
+            },
+          });
+          return;
+        }
         const message = err instanceof Error ? err.message : String(err);
+        const error: ProtocolError =
+          err instanceof OaksProtocolError
+            ? {
+                code: err.code,
+                message: err.message,
+                ...(err.retryable ? { retryable: true } : {}),
+              }
+            : { code: 'INTERNAL_ERROR', message };
         post({
           kind: 'response',
           requestId: msg.requestId,
           payload: {
             ok: false,
-            error: { code: 'INTERNAL_ERROR', message },
+            error,
           },
         });
+      } finally {
+        if (activeExports.get(msg.requestId) === exportAbort) {
+          activeExports.delete(msg.requestId);
+        }
       }
       return;
     }
@@ -358,7 +404,11 @@ export function createPlugin<F extends DataFormat = DataFormat>(
             break;
           }
           case 'cancelRequest': {
-            // Reserved for shell-initiated cancellations (e.g. export abort)
+            const exportAbort = activeExports.get(msg.params.requestId);
+            if (exportAbort) {
+              exportAbort.abort();
+              activeExports.delete(msg.params.requestId);
+            }
             break;
           }
         }
@@ -427,10 +477,22 @@ export function createPlugin<F extends DataFormat = DataFormat>(
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      if (windowMessageListener && typeof window !== 'undefined') {
-        window.removeEventListener('message', windowMessageListener);
-        windowMessageListener = null;
+      if (typeof window !== 'undefined') {
+        if (windowMessageListener) {
+          window.removeEventListener('message', windowMessageListener);
+          windowMessageListener = null;
+        }
+        if (Array.isArray(window.__OAKS_PORT_CALLBACKS__)) {
+          const idx = window.__OAKS_PORT_CALLBACKS__.indexOf(attachPort);
+          if (idx !== -1) {
+            window.__OAKS_PORT_CALLBACKS__.splice(idx, 1);
+          }
+        }
       }
+      for (const [, exportAbort] of activeExports) {
+        exportAbort.abort();
+      }
+      activeExports.clear();
       for (const [, entry] of pending) {
         entry.cleanupAbort?.();
         entry.reject(new OaksProtocolError({ code: 'CANCELLED', message: 'Plugin destroyed' }));

@@ -6,7 +6,7 @@ import type { WikiTreePerson } from '@oaksjs/plugin/types';
 import { convertSubgraph, type DataSource } from '@oaksjs/shell';
 import { GedcomDataSource, parseGedcomRecords } from './gedcom-source.js';
 import { loadGedcomFromUrl, normalizeGedcomUrl } from './gedcom-url-source.js';
-import { LocalTreeStore } from './indexeddb-store.js';
+import { LocalTreeStore, MemoryTreeStore } from './indexeddb-store.js';
 import { isValidWikiTreeId, WikiTreeDataSource } from './wikitree-source.js';
 
 /**
@@ -783,7 +783,7 @@ describe('Streaming GEDCOM AST parser (parseGedcomRecords)', () => {
     expect(note.tag).toBe('NOTE');
     expect(note.tree.map((c) => [c.level, c.tag, c.data])).toEqual([
       [2, 'CONT', 'Second line'],
-      [2, 'CONC', 'continued'],
+      [2, 'CONC', '  continued'],
     ]);
     expect(note.tree[1]!.tree).toEqual([
       { level: 3, pointer: '', tag: 'JUMPED_LEVEL', data: 'deep', tree: [] },
@@ -888,5 +888,180 @@ describe('Streaming GEDCOM AST parser (parseGedcomRecords)', () => {
     const all = await ds.getAll();
     expect(all.data.gedcomVersion).toBe('7.0');
     ds.dispose();
+  });
+
+  it('preserves leading spaces beyond the single delimiter on GEDCOM 5.5.1 CONC/CONT lines', () => {
+    const ged = [
+      '0 HEAD',
+      '1 GEDC',
+      '2 VERS 5.5.1',
+      '0 @I1@ INDI',
+      '1 NAME Jan /Kowalski/',
+      '1 NOTE Hello',
+      '2 CONC  world',
+      '2 CONT   indented',
+      '0 TRLR',
+    ].join('\n');
+
+    const records = parseGedcomRecords(ged);
+    const indi = records.find((r) => r.tag === 'INDI')!;
+    const note = indi.tree.find((t) => t.tag === 'NOTE')!;
+    expect(note.tree[0]?.tag).toBe('CONC');
+    expect(note.tree[0]?.data).toBe(' world');
+    expect(note.tree[1]?.tag).toBe('CONT');
+    expect(note.tree[1]?.data).toBe('  indented');
+
+    const ds = new GedcomDataSource({ id: 'conc-space', label: 'CONC', gedcomText: ged });
+    const hub = convertSubgraph(
+      { format: 'gedcom', data: { records, gedcomVersion: '5.5.1' }, complete: true },
+      'hub',
+    ).data;
+    expect(hub.people[0]?.notes?.[0]).toMatchObject({ text: 'Hello world\n  indented' });
+    ds.dispose();
+  });
+
+  it('recursively resolves shared NOTE/SOUR/REPO records (with cycle guard) and rejects text/html remote media', async () => {
+    const ged = [
+      '0 HEAD',
+      '1 CHAR UTF-8',
+      '0 @I1@ INDI',
+      '1 NAME Jan /Kowalski/',
+      '1 SOUR @S1@',
+      '1 OBJE @O1@',
+      '0 @S1@ SOUR',
+      '1 TITL Parish Book',
+      '1 REPO @R1@',
+      '1 NOTE @N1@',
+      '0 @R1@ REPO',
+      '1 NAME State Archive',
+      '0 @N1@ NOTE',
+      '1 CONT Backref @S1@',
+      '0 @O1@ OBJE',
+      '1 FILE https://cdn.example/page.jpg',
+      '0 TRLR',
+    ].join('\n');
+
+    const fetchMock = vi.fn(
+      async () =>
+        new Response('<html>error</html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        }),
+    );
+
+    const ds = new GedcomDataSource({
+      id: 'shared-rec',
+      label: 'Shared',
+      gedcomText: ged,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    const sub = await ds.getPeople({ ids: ['I1'], depth: 0 });
+    const tags = new Set(sub.data.records.map((r) => `${r.tag}:${r.pointer}`));
+    expect(tags.has('SOUR:@S1@')).toBe(true);
+    expect(tags.has('REPO:@R1@')).toBe(true);
+    expect(tags.has('NOTE:@N1@')).toBe(true);
+
+    // Remote HTML response must be rejected
+    expect(await ds.getMedia('O1')).toBeNull();
+    // Prototype keys must not collide with mediaIndex
+    expect(await ds.getMedia('constructor')).toBeNull();
+    ds.dispose();
+  });
+
+  it('migrates v1 LocalTreeStore IndexedDB records to split v2 stores and supports MemoryTreeStore', async () => {
+    const dbName = `oaks-migrate-${Date.now()}-${Math.random()}`;
+    // Seed a legacy v1 database with combined `trees` object store
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open(dbName, 1);
+      req.onupgradeneeded = () => {
+        req.result.createObjectStore('trees', { keyPath: 'id' });
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction('trees', 'readwrite');
+        tx.objectStore('trees').put({
+          id: 'legacy-1',
+          filename: 'old.ged',
+          byteSize: SAMPLE_GEDCOM.length,
+          individualCount: 8,
+          mediaCount: 0,
+          updatedAt: 12345,
+          gedcomText: SAMPLE_GEDCOM,
+          media: [],
+        });
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => reject(tx.error);
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    const store = new LocalTreeStore(dbName);
+    const list = await store.listStoredTrees();
+    expect(list).toHaveLength(1);
+    expect(list[0]?.id).toBe('legacy-1');
+    const loaded = await store.loadTree('legacy-1');
+    expect(loaded?.dataSource.individualCount).toBe(8);
+    expect((await store.getStorageUsage()).treeCount).toBe(1);
+
+    const mem = new MemoryTreeStore();
+    const saved = await mem.saveFile('mem.ged', SAMPLE_GEDCOM, 'mem-1');
+    expect(saved.metadata.individualCount).toBe(8);
+    expect((await mem.listStoredTrees()).map((t) => t.id)).toEqual(['mem-1']);
+    expect((await mem.loadTree('mem-1'))?.dataSource.individualCount).toBe(8);
+    await mem.deleteTree('mem-1');
+    expect(await mem.listStoredTrees()).toEqual([]);
+  });
+
+  it('does not fall back to CORS proxy on HTTP 500 and rejects unsafe WikiTree photo URLs', async () => {
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (url: string) => {
+      calls.push(url);
+      return new Response('server error', { status: 500, statusText: 'Internal Server Error' });
+    });
+
+    const wt = new WikiTreeDataSource({
+      rootWikiTreeId: 'Kowalski-1',
+      onWikiTreeDomain: false,
+      allowCorsProxyFallback: true,
+      corsProxyUrl: TEST_CORS_PROXY,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    await expect(wt.validateRoot()).rejects.toThrow(/HTTP 500/);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).not.toContain('proxy.example');
+    wt.dispose();
+
+    // Unsafe photo URL (non-HTTPS external) must be rejected without calling fetch
+    const photoFetch = vi.fn(async (url: string) => {
+      if (url.includes('action=getPeople')) {
+        return new Response(
+          JSON.stringify([
+            {
+              people: {
+                '1': {
+                  Id: 1,
+                  Name: 'Kowalski-1',
+                  PhotoData: { url: 'http://evil.example/photo.jpg', type: 'image/jpeg' },
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      throw new Error('Should not fetch unsafe photo URL');
+    });
+    const wt2 = new WikiTreeDataSource({
+      rootWikiTreeId: 'Kowalski-1',
+      onWikiTreeDomain: true,
+      fetchImpl: photoFetch as unknown as typeof fetch,
+    });
+    await wt2.validateRoot();
+    expect(await wt2.getMedia('wikitree-photo:Kowalski-1')).toBeNull();
+    expect(photoFetch).toHaveBeenCalledTimes(1);
+    wt2.dispose();
   });
 });

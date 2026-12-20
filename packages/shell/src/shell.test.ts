@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { GedcomData, PluginManifest, WikiTreeData } from '@oaksjs/plugin/types';
+import { OAKS_THEME_CSS } from '@oaksjs/plugin/helpers';
 import { PluginBundleLoader } from './bundle-loader.js';
 import {
   convertSubgraph,
@@ -18,6 +19,7 @@ import {
   buildPrintHtmlDocument,
   buildSrcdocHtml,
 } from './csp.js';
+import { exportResultToBlob } from './export-coordinator.js';
 import { parseGedcomDateToSimple } from './date-parser.js';
 import {
   getGedcomVersion,
@@ -63,6 +65,86 @@ describe('CSP & srcdoc builder', () => {
     );
     expect(wrapped).toContain("default-src 'none'");
     expect(wrapped.indexOf('Content-Security-Policy')).toBeLessThan(wrapped.indexOf('<title>'));
+  });
+
+  it('prevents buildPrintHtmlDocument CSP bypass via commented or misplaced <head> tags', () => {
+    const commentBypass = buildPrintHtmlDocument(
+      '<!-- <head> --><img src="https://attacker.example/leak">',
+    );
+    expect(commentBypass).toContain('Content-Security-Policy');
+    expect(commentBypass.indexOf('Content-Security-Policy')).toBeLessThan(
+      commentBypass.indexOf('<img'),
+    );
+    expect(commentBypass).not.toContain('<!-- <head> -->');
+
+    const imgBeforeHead = buildPrintHtmlDocument(
+      '<img src="https://attacker.example/leak"><head></head>',
+    );
+    expect(imgBeforeHead.indexOf('Content-Security-Policy')).toBeLessThan(
+      imgBeforeHead.indexOf('<img'),
+    );
+  });
+
+  it('keeps --oaks-* CSS custom properties in buildSrcdocHtml in exact parity with OAKS_THEME_CSS', () => {
+    const extractVars = (css: string) => {
+      const pairs = new Map<string, string>();
+      const re = /(--oaks-[a-z-]+)\s*:\s*([^;}\n]+)/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(css)) !== null) {
+        const key = m[1]!;
+        const val = m[2]!.replace(/\s+/g, '');
+        const existing = pairs.get(key);
+        pairs.set(key, existing ? `${existing}|${val}` : val);
+      }
+      return pairs;
+    };
+
+    const srcdoc = buildSrcdocHtml({
+      nonce: '0123456789abcdef0123456789abcdef',
+      bootstrapToken: 'tok',
+      csp: "default-src 'none';",
+    });
+    const styleMatch = /<style>([\s\S]*?)<\/style>/.exec(srcdoc);
+    expect(styleMatch).not.toBeNull();
+
+    const shellVars = extractVars(styleMatch![1]!);
+    const pluginVars = extractVars(OAKS_THEME_CSS);
+    expect(Array.from(shellVars.keys()).sort()).toEqual(Array.from(pluginVars.keys()).sort());
+    for (const [key, val] of pluginVars.entries()) {
+      expect(shellVars.get(key)).toBe(val);
+    }
+  });
+
+  it('sanitizes export filenames and validates MIME types per format in exportResultToBlob', () => {
+    const svgOut = exportResultToBlob('svg', {
+      mimeType: 'text/html',
+      data: '<svg/>',
+      filename: '../../etc/passwd\x00.svg',
+    });
+    expect(svgOut.mimeType).toBe('image/svg+xml');
+    expect(svgOut.filename).not.toContain('/');
+    expect(svgOut.filename).not.toContain('..');
+    expect(svgOut.filename).not.toContain('\x00');
+
+    const pngOut = exportResultToBlob('png', {
+      mimeType: 'image/png',
+      data: new ArrayBuffer(4),
+      filename: '   ',
+    });
+    expect(pngOut.mimeType).toBe('image/png');
+    expect(pngOut.filename).toBe('oaks-export.png');
+  });
+
+  it('tokenizes non-Latin scripts (Cyrillic, Greek, Hebrew, Arabic, CJK) in HybridPersonSearch', () => {
+    const search = new HybridPersonSearch();
+    search.upsert([
+      { id: 'R1', name: 'Александр Пушкин', source: 'local' },
+      { id: 'G1', name: 'Νίκος Καζαντζάκης', source: 'local' },
+      { id: 'J1', name: '山田 太郎', source: 'local' },
+    ]);
+    expect(search.searchLocal('пушкин').map((c) => c.id)).toEqual(['R1']);
+    expect(search.searchLocal('καζαντζ').map((c) => c.id)).toEqual(['G1']);
+    expect(search.searchLocal('太郎').map((c) => c.id)).toEqual(['J1']);
   });
 });
 

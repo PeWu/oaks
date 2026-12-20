@@ -83,6 +83,7 @@ interface HarnessApi {
   setLocale(locale: string): void;
   exportFormat(format: ExportFormat): Promise<{ mimeType: string; size: number; text?: string }>;
   printMaliciousExport(): Promise<{ sandbox: string | null; parentXss: boolean }>;
+  printRawHtml(html: string): Promise<{ sandbox: string | null }>;
   getEvents(): {
     selected: (string | null)[];
     roots: string[];
@@ -194,6 +195,15 @@ const api: HarnessApi = {
     await new Promise((r) => setTimeout(r, 300));
     const parentXss = Boolean((window as unknown as Record<string, unknown>).__PRINT_XSS);
     return { sandbox: iframe.getAttribute('sandbox'), parentXss };
+  },
+
+  async printRawHtml(html: string) {
+    const { iframe } = await printIsolatedHtml(html, {
+      keepMountedForTest: true,
+      skipPrintCall: true,
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    return { sandbox: iframe.getAttribute('sandbox') };
   },
 
   getEvents() {

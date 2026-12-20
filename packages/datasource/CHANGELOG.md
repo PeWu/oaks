@@ -1,5 +1,17 @@
 # @oaksjs/datasource
 
+## 0.2.5
+
+### Patch Changes
+
+- Harden `GedcomDataSource`: enforce GEDZIP uncompressed size (256 MB) and entry count (10,000) caps during extraction, use a null-prototype `mediaIndex`, recursively resolve shared `NOTE`/`SOUR`/`OBJE`/`REPO` records in `buildSubgraph()`, and reject `text/html` responses in remote `getMedia()`.
+- Upgrade `LocalTreeStore` IndexedDB schema to v2 splitting `trees_meta` and `trees_payload` (with automatic v1 migration) so listing trees and storage usage never load media blobs into RAM; export `TreeStore` interface and reusable `MemoryTreeStore`.
+- Harden `WikiTreeDataSource`: cap `profileCache` with an LRU bound (2,000 entries), restrict CORS proxy fallback to network/CORS `TypeError`s, and validate `PhotoData.url` via `new URL()` requiring `https:` (or localhost `http:`).
+- Preserve leading spaces beyond the single delimiter space on GEDCOM 5.5.1 `CONC`/`CONT` lines in `parseGedcomRecords()`.
+- Updated dependencies
+  - @oaksjs/plugin@0.1.6
+  - @oaksjs/shell@0.2.4
+
 ## 0.2.4
 
 ### Patch Changes

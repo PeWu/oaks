@@ -5,6 +5,7 @@ import {
   type ExportOptions,
   type ExportResult,
   type FormatPayload,
+  type GedcomData,
   type GetAncestorsParams,
   type GetDescendantsParams,
   type GetMediaParams,
@@ -23,6 +24,7 @@ import {
   type SimpleData,
   type SubgraphResponse,
   type ThemeMode,
+  type WikiTreeData,
 } from '@oaksjs/plugin';
 
 export interface RecordedQueryCall {
@@ -33,7 +35,7 @@ export interface RecordedQueryCall {
 }
 
 export interface MockPluginHostOptions<F extends DataFormat = 'simple'> {
-  /** Data format advertised in `init.dataFormat`. Defaults to `'simple'`. */
+  /** Data format advertised in `init.activeFormat`. Defaults to `'simple'`. */
   dataFormat?: F;
   /** Default subgraph returned by query RPCs when no per-method handler is provided. */
   defaultData?: FormatPayload<F>;
@@ -115,6 +117,16 @@ function emptyPayloadForFormat<F extends DataFormat>(format: F): FormatPayload<F
       sources: [],
       media: [],
     } satisfies HubData as unknown as FormatPayload<F>;
+  }
+  if (format === 'gedcom') {
+    return {
+      records: [],
+    } satisfies GedcomData as unknown as FormatPayload<F>;
+  }
+  if (format === 'wikitree') {
+    return {
+      people: [],
+    } satisfies WikiTreeData as unknown as FormatPayload<F>;
   }
   return {
     individuals: [],
@@ -342,7 +354,7 @@ export function createMockPluginHost<F extends DataFormat = 'simple'>(
         rootPersonId: null,
         selectedPersonId: null,
         settings: {},
-        pluginState: {},
+        pluginState: null,
         sourceInfo: {
           id: 'test-source',
           label: 'Test Tree',

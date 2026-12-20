@@ -132,6 +132,8 @@ function createWikiTreeError(
  * - `searchRemote` via `action=searchPerson` + direct ID lookup
  * - `getMedia` with CORS proxy fallback for `www.wikitree.com/photo.php/...`
  */
+const MAX_PROFILE_CACHE_SIZE = 2_000;
+
 export class WikiTreeDataSource implements DataSource<'wikitree'> {
   readonly id: string;
   readonly label: string;
@@ -298,20 +300,36 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
         return await doFetch(directUrl);
       } catch (err) {
         if (signal?.aborted) throw err;
-        const code = (err as { code?: string })?.code;
-        if (code === 'RATE_LIMITED') throw err;
+        // Only fall back to CORS proxy on network/CORS TypeError, never on HTTP 4xx/5xx errors
+        if (!(err instanceof TypeError)) throw err;
         this.recordProxyUsage();
         return doFetch(this.proxiedUrl(directUrl));
       }
     }, signal);
   }
 
+  private setCachedProfile(name: string, person: WikiTreePerson) {
+    if (this.profileCache.has(name)) {
+      this.profileCache.delete(name);
+    }
+    this.profileCache.set(name, person);
+    if (person.Id) this.idToName.set(person.Id, name);
+    while (this.profileCache.size > MAX_PROFILE_CACHE_SIZE) {
+      const oldestKey = this.profileCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const evicted = this.profileCache.get(oldestKey);
+      this.profileCache.delete(oldestKey);
+      if (evicted?.Id && this.idToName.get(evicted.Id) === oldestKey) {
+        this.idToName.delete(evicted.Id);
+      }
+    }
+  }
+
   private cachePerson(p: WikiTreePerson) {
     if (!p?.Name) return;
     const existing = this.profileCache.get(p.Name);
     const merged: WikiTreePerson = existing ? { ...existing, ...p } : p;
-    this.profileCache.set(p.Name, merged);
-    if (p.Id) this.idToName.set(p.Id, p.Name);
+    this.setCachedProfile(p.Name, merged);
     for (const rel of [
       ...normalizeCollection(p.Parents),
       ...normalizeCollection(p.Spouses),
@@ -321,7 +339,7 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
       if (rel?.Name) {
         if (rel.Id) this.idToName.set(rel.Id, rel.Name);
         if (!this.profileCache.has(rel.Name)) {
-          this.profileCache.set(rel.Name, rel);
+          this.setCachedProfile(rel.Name, rel);
         }
       }
     }
@@ -687,9 +705,18 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
     const rawPhotoUrl = person?.PhotoData?.url;
     if (!rawPhotoUrl) return null;
 
-    const fullUrl = rawPhotoUrl.startsWith('http')
-      ? rawPhotoUrl
-      : `${WIKITREE_PHOTO_BASE}${rawPhotoUrl.startsWith('/') ? '' : '/'}${rawPhotoUrl}`;
+    let parsedPhotoUrl: URL;
+    try {
+      parsedPhotoUrl = new URL(rawPhotoUrl, WIKITREE_PHOTO_BASE);
+    } catch {
+      return null;
+    }
+    const isAllowedPhotoUrl =
+      parsedPhotoUrl.protocol === 'https:' ||
+      (parsedPhotoUrl.protocol === 'http:' &&
+        (parsedPhotoUrl.hostname === 'localhost' || parsedPhotoUrl.hostname === '127.0.0.1'));
+    if (!isAllowedPhotoUrl) return null;
+    const fullUrl = parsedPhotoUrl.href;
 
     const fetchBytes = async (url: string): Promise<MediaAsset | null> => {
       const resp = await this.fetchImpl(url, { signal: options?.signal });

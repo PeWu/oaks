@@ -1,5 +1,15 @@
 # @oaksjs/plugin
 
+## 0.1.6
+
+### Patch Changes
+
+- Fix `createSvgViewport` pointer tracking (`activePointerId`) and timer-cleared click suppression so out-of-pane drag releases never swallow subsequent clicks.
+- Add `--oaks-surface-solid` light/dark token, responsive `flex-wrap: wrap` narrow-pane selection pill styling, inline variant for `createNoticeBanner`, optional 4th center button (`⌖`) on `createCanvasToolbar`, and `role="status"` + `aria-live="polite"` on `createEmptyState`.
+- Add `autoMountPlugin`, `formatPersonDisplayName`, `sanitizeSex`, `sanitizeCssColor`, `isColorDark`, `wrapSvgPrintHtml`, and `svgToCanvas` helpers to `@oaksjs/plugin/helpers`.
+- Preserve `OaksProtocolError.code` in `onExport` error responses, wire shell-initiated `cancelRequest` to an `AbortController` map passed to `onExport`, and remove `attachPort` from `window.__OAKS_PORT_CALLBACKS__` in `destroy()`.
+- Sync `manifest.v1.schema.json` `previewImage` and `screenshots[].url` patterns with `manifest-validator.ts`.
+
 ## 0.1.5
 
 ### Patch Changes

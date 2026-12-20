@@ -186,7 +186,7 @@ export function buildSrcdocHtml(options: BuildSrcdocOptions): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtmlAttr(title)}</title>
-<style>:root{color-scheme:light;--oaks-bg:#ffffff;--oaks-canvas:#f8fafc;--oaks-surface:rgba(255,255,255,0.94);--oaks-surface-hover:#f1f5f9;--oaks-text:#0f172a;--oaks-text-muted:#64748b;--oaks-border:#e2e8f0;--oaks-border-strong:#cbd5e1;--oaks-accent:#2563eb;--oaks-accent-soft:rgba(37,99,235,0.14);--oaks-accent-text:#1d4ed8;--oaks-shadow:0 2px 12px rgba(15,23,42,0.1);--oaks-warn-bg:#fffbeb;--oaks-warn-border:#f59e0b;--oaks-warn-text:#92400e;--oaks-info-bg:#eff6ff;--oaks-info-border:#bfdbfe;--oaks-info-text:#1e40af;--oaks-radius:8px;}[data-theme="dark"]{color-scheme:dark;--oaks-bg:#0f172a;--oaks-canvas:#0f172a;--oaks-surface:rgba(30,41,59,0.94);--oaks-surface-hover:#334155;--oaks-text:#f1f5f9;--oaks-text-muted:#94a3b8;--oaks-border:#334155;--oaks-border-strong:#475569;--oaks-accent:#60a5fa;--oaks-accent-soft:rgba(96,165,250,0.2);--oaks-accent-text:#93c5fd;--oaks-shadow:0 2px 14px rgba(0,0,0,0.45);--oaks-warn-bg:#292014;--oaks-warn-border:#d97706;--oaks-warn-text:#fcd34d;--oaks-info-bg:#172554;--oaks-info-border:#1d4ed8;--oaks-info-text:#bfdbfe;}html,body,#app{margin:0;padding:0;width:100%;height:100%;box-sizing:border-box;font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:var(--oaks-bg);color:var(--oaks-text);}</style>
+<style>:root{color-scheme:light;--oaks-bg:#ffffff;--oaks-canvas:#f8fafc;--oaks-surface:rgba(255,255,255,0.94);--oaks-surface-solid:#f8fafc;--oaks-surface-hover:#f1f5f9;--oaks-text:#0f172a;--oaks-text-muted:#64748b;--oaks-border:#e2e8f0;--oaks-border-strong:#cbd5e1;--oaks-accent:#2563eb;--oaks-accent-soft:rgba(37,99,235,0.14);--oaks-accent-text:#1d4ed8;--oaks-shadow:0 2px 12px rgba(15,23,42,0.1);--oaks-warn-bg:#fffbeb;--oaks-warn-border:#f59e0b;--oaks-warn-text:#92400e;--oaks-info-bg:#eff6ff;--oaks-info-border:#bfdbfe;--oaks-info-text:#1e40af;--oaks-radius:8px;}[data-theme="dark"]{color-scheme:dark;--oaks-bg:#0f172a;--oaks-canvas:#0f172a;--oaks-surface:rgba(30,41,59,0.94);--oaks-surface-solid:#1e293b;--oaks-surface-hover:#334155;--oaks-text:#f1f5f9;--oaks-text-muted:#94a3b8;--oaks-border:#334155;--oaks-border-strong:#475569;--oaks-accent:#60a5fa;--oaks-accent-soft:rgba(96,165,250,0.2);--oaks-accent-text:#93c5fd;--oaks-shadow:0 2px 14px rgba(0,0,0,0.45);--oaks-warn-bg:#292014;--oaks-warn-border:#d97706;--oaks-warn-text:#fcd34d;--oaks-info-bg:#172554;--oaks-info-border:#1d4ed8;--oaks-info-text:#bfdbfe;}html,body,#app{margin:0;padding:0;width:100%;height:100%;box-sizing:border-box;font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:var(--oaks-bg);color:var(--oaks-text);}</style>
 <script nonce="${escapeHtmlAttr(nonce)}">${bootstrapScript}</script>
 </head>
 <body><div id="app"></div></body>
@@ -194,28 +194,39 @@ export function buildSrcdocHtml(options: BuildSrcdocOptions): string {
 }
 
 /**
- * Wraps or prepends zero-egress CSP into plugin-generated `print-html`.
- * Any existing `<meta http-equiv="Content-Security-Policy">` in plugin HTML is
- * harmless because CSP policies intersect (most restrictive wins), and prepending
- * our strict policy first guarantees zero network egress and zero script execution.
+ * Wraps plugin-generated `print-html` with a host-owned `<head>` whose FIRST tag
+ * is the zero-egress `<meta http-equiv="Content-Security-Policy">`.
+ *
+ * Security invariant: never regex-injects into untrusted HTML, so payloads like
+ * `<!-- <head> --><img src="https://...">` or `<img src="..."><head></head>`
+ * cannot place subresources ahead of the CSP meta tag.
  */
 export function buildPrintHtmlDocument(pluginHtml: string): string {
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${escapeHtmlAttr(PRINT_HTML_CSP)}">`;
-  const trimmed = pluginHtml.trim();
-  const headOpenMatch = /<head(\s[^>]*)?>/i.exec(trimmed);
-  if (headOpenMatch && headOpenMatch.index !== undefined) {
-    const insertAt = headOpenMatch.index + headOpenMatch[0].length;
-    return `${trimmed.slice(0, insertAt)}\n${cspMeta}\n${trimmed.slice(insertAt)}`;
+
+  if (typeof DOMParser !== 'undefined') {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(pluginHtml, 'text/html');
+    const head = doc.head ?? doc.createElement('head');
+    if (!doc.head) {
+      doc.documentElement.insertBefore(head, doc.documentElement.firstChild);
+    }
+    const meta = doc.createElement('meta');
+    meta.setAttribute('http-equiv', 'Content-Security-Policy');
+    meta.setAttribute('content', PRINT_HTML_CSP);
+    head.insertBefore(meta, head.firstChild);
+    return `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`;
   }
+
+  // Non-DOM (Node/SSR) fallback: strip comments and any leading doctype, then
+  // unconditionally prepend a host-owned `<!DOCTYPE html><html><head>` containing
+  // the CSP meta tag before any untrusted bytes.
+  const withoutComments = pluginHtml.replace(/<!--[\s\S]*?-->/g, '');
+  const withoutDoctype = withoutComments.replace(/^\s*<!DOCTYPE[^>]*>/i, '').trim();
   return `<!DOCTYPE html>
 <html>
 <head>
 ${cspMeta}
 <meta charset="utf-8">
-<title>Print</title>
-</head>
-<body>
-${trimmed}
-</body>
-</html>`;
+${withoutDoctype}`;
 }

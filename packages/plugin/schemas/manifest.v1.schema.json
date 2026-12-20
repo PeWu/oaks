@@ -68,6 +68,7 @@
     "previewImage": {
       "type": "string",
       "minLength": 1,
+      "pattern": "^(?:https://\\S+|data:image/.+|(?!(?://|[a-zA-Z][a-zA-Z0-9+.-]*:)).+)$",
       "description": "HTTPS URL, relative path, or data:image/ URI for a catalog preview thumbnail."
     },
     "readme": {
@@ -115,7 +116,8 @@
         "properties": {
           "url": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "pattern": "^(?:https://\\S+|data:image/.+|(?!(?://|[a-zA-Z][a-zA-Z0-9+.-]*:)).+)$"
           },
           "caption": {
             "type": "string",

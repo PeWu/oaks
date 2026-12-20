@@ -11,10 +11,10 @@ This guide explains how to:
 ## 1. Install Packages
 
 ```bash
-npm install @oaksjs/shell
+npm install @oaksjs/shell@^0.2.4
 # Optional: built-in GEDCOM/GEDZIP, IndexedDB, GEDCOM URL, and WikiTree DataSources
-npm install @oaksjs/datasource
-# (or with pnpm: pnpm add @oaksjs/shell @oaksjs/datasource)
+npm install @oaksjs/datasource@^0.2.5
+# (or with pnpm: pnpm add @oaksjs/shell@^0.2.4 @oaksjs/datasource@^0.2.5)
 ```
 
 `@oaksjs/shell` is pure TypeScript with no React/Vue/CSS dependencies and re-exports all OAKS v1 protocol TypeScript types (`SimpleData`, `HubData`, `PluginManifest`, `SettingsSchema`, etc.). If you also need the standalone runtime manifest validator without `@oaksjs/shell`, import `validatePluginManifest` from `@oaksjs/plugin/manifest`.
@@ -436,7 +436,7 @@ onSubgraphLoaded: (people) => {
 },
 ```
 
-*(Note: `onSubgraphLoaded` fires for `'simple'` and `'hub'` responses; for `'hub'` responses it populates `id` and `name`, while `'simple'` responses also include `birthYear` and `deathYear`.)*
+*(Note: `onSubgraphLoaded` fires for `'simple'`, `'hub'`, `'wikitree'`, and `'gedcom'` subgraph responses, extracting `id`, `name`, `birthYear`, and `deathYear` across all four formats.)*
 
 ### 4.5 Developer Mode (Localhost HMR)
 

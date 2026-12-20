@@ -124,4 +124,43 @@ describe('createMockPluginHost', () => {
     handle.destroy();
     host.close();
   });
+
+  it('defaults pluginState to null and provides empty payloads for gedcom and wikitree formats', async () => {
+    const gedHost = createMockPluginHost<'gedcom'>({ dataFormat: 'gedcom' });
+    let seenPluginState: unknown = 'unset';
+    let seenRecords: unknown;
+    const gedHandle = createPlugin<'gedcom'>(
+      {
+        async onInit(init, ctx) {
+          seenPluginState = init.pluginState;
+          const res = await ctx.getAll();
+          seenRecords = res.data.records;
+          return { settingsSchema: { sections: [] }, supportedExports: [] };
+        },
+      },
+      { port: gedHost.port },
+    );
+    await gedHost.init();
+    expect(seenPluginState).toBeNull();
+    expect(seenRecords).toEqual([]);
+    gedHandle.destroy();
+    gedHost.close();
+
+    const wtHost = createMockPluginHost<'wikitree'>({ dataFormat: 'wikitree' });
+    let seenPeople: unknown;
+    const wtHandle = createPlugin<'wikitree'>(
+      {
+        async onInit(_init, ctx) {
+          const res = await ctx.getAll();
+          seenPeople = res.data.people;
+          return { settingsSchema: { sections: [] }, supportedExports: [] };
+        },
+      },
+      { port: wtHost.port },
+    );
+    await wtHost.init();
+    expect(seenPeople).toEqual([]);
+    wtHandle.destroy();
+    wtHost.close();
+  });
 });

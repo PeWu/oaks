@@ -51,7 +51,7 @@ export class HybridPersonSearch {
     for (const candidate of candidates) {
       const foldedName = foldDiacritics(candidate.name);
       const foldedId = foldDiacritics(candidate.id);
-      const tokens = foldedName.split(/[^a-z0-9]+/).filter(Boolean);
+      const tokens = foldedName.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
       const years: string[] = [];
       if (candidate.birthYear !== undefined) years.push(String(candidate.birthYear));
       if (candidate.deathYear !== undefined) years.push(String(candidate.deathYear));

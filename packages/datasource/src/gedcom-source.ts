@@ -64,6 +64,9 @@ export function decodeGedcomBytes(bytes: Uint8Array): string {
   }
 }
 
+const MAX_GEDZIP_ENTRIES = 10_000;
+const MAX_GEDZIP_UNCOMPRESSED_BYTES = 256 * 1024 * 1024;
+
 /**
  * Loads either a plain `.ged` or a GEDZIP (`.gdz` / `.zip`, detected via `PK` magic bytes)
  * payload, extracting the GEDCOM text and companion media files via `fflate`.
@@ -78,12 +81,35 @@ export function extractGedcomOrGedzip(
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   // Check ZIP magic header "PK" (0x50 0x4B)
   if (bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b) {
-    const unzipped = unzipSync(bytes);
+    let entryCount = 0;
+    let totalDeclaredBytes = 0;
+    const unzipped = unzipSync(bytes, {
+      filter(file) {
+        entryCount += 1;
+        if (entryCount > MAX_GEDZIP_ENTRIES) {
+          throw new Error(`GEDZIP archive exceeds maximum entry count (${MAX_GEDZIP_ENTRIES})`);
+        }
+        totalDeclaredBytes += file.originalSize;
+        if (totalDeclaredBytes > MAX_GEDZIP_UNCOMPRESSED_BYTES) {
+          throw new Error(
+            `GEDZIP archive exceeds maximum uncompressed size (${MAX_GEDZIP_UNCOMPRESSED_BYTES} bytes)`,
+          );
+        }
+        return true;
+      },
+    });
     let gedcomText: string | undefined;
     let gedcomFilename: string | undefined;
     const mediaFiles = new Map<string, { mimeType: string; bytes: Uint8Array }>();
+    let totalActualBytes = 0;
 
     for (const [rawName, fileBytes] of Object.entries(unzipped)) {
+      totalActualBytes += fileBytes.byteLength;
+      if (totalActualBytes > MAX_GEDZIP_UNCOMPRESSED_BYTES) {
+        throw new Error(
+          `GEDZIP archive exceeds maximum uncompressed size (${MAX_GEDZIP_UNCOMPRESSED_BYTES} bytes)`,
+        );
+      }
       if (rawName.endsWith('/')) continue; // directory entry
       const normalized = rawName.replace(/\\/g, '/').replace(/^\.\//, '');
       const lower = normalized.toLowerCase();
@@ -222,7 +248,10 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
   private readonly isGedcom7: boolean;
   private readonly mediaFiles: Map<string, { mimeType: string; bytes: Uint8Array }>;
   private readonly remoteMediaUrls = new Map<string, { url: string; mimeType: string }>();
-  private readonly mediaIndex: Record<string, string> = {};
+  private readonly mediaIndex: Record<string, string> = Object.create(null) as Record<
+    string,
+    string
+  >;
   private readonly persons = new Map<string, IndexedPerson>();
   private readonly families = new Map<string, IndexedFamily>();
   private readonly sharedRecords = new Map<string, GedcomRecord>();
@@ -381,7 +410,12 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
           }
         }
         this.families.set(id, { id, record: rec, partners, children });
-      } else if (rec.tag === 'NOTE' || rec.tag === 'SOUR' || rec.tag === 'OBJE') {
+      } else if (
+        rec.tag === 'NOTE' ||
+        rec.tag === 'SOUR' ||
+        rec.tag === 'OBJE' ||
+        rec.tag === 'REPO'
+      ) {
         this.sharedRecords.set(id, rec);
         if (rec.tag === 'OBJE') {
           const rawFile = fullValue(findTag(rec.tree, 'FILE'), this.isGedcom7);
@@ -710,7 +744,10 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
     const fetchRemote = async (targetUrl: string, proxied: boolean): Promise<MediaAsset | null> => {
       const resp = await this.fetchImpl(targetUrl, { signal: options?.signal });
       if (!resp.ok) return null;
-      const headerMime = resp.headers.get('content-type')?.split(';')[0]?.trim();
+      const headerMime = resp.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+      if (headerMime === 'text/html' || headerMime === 'application/xhtml+xml') {
+        return null;
+      }
       const mimeType =
         headerMime && headerMime !== 'application/octet-stream' ? headerMime : remote.mimeType;
       return {
@@ -800,8 +837,10 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
           trimmed.indexOf('@', 1) === tLen - 1 // no internal '@'
         ) {
           const refId = trimmed.slice(1, -1);
-          if (this.sharedRecords.has(refId)) {
+          if (this.sharedRecords.has(refId) && !referencedShared.has(refId)) {
             referencedShared.add(refId);
+            const sharedRec = this.sharedRecords.get(refId);
+            if (sharedRec) collectRefs(sharedRec);
           }
         }
       }

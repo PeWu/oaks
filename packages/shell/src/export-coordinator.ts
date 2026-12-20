@@ -15,17 +15,46 @@ const DEFAULT_EXT: Record<ExportFormat, string> = {
   'print-html': 'html',
 };
 
-/** Wraps a plugin `ExportResult` (`string` or `ArrayBuffer`) into a downloadable `Blob` with a fallback filename. */
+const EXPECTED_MIME: Record<ExportFormat, string> = {
+  svg: 'image/svg+xml',
+  png: 'image/png',
+  pdf: 'application/pdf',
+  'print-html': 'text/html',
+};
+
+function sanitizeFilename(raw: string | undefined, fallback: string): string {
+  if (!raw || typeof raw !== 'string') return fallback;
+  // Strip ASCII control chars, path separators, and path traversal segments
+  // eslint-disable-next-line no-control-regex
+  const cleaned = raw
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/[/\\]+/g, '_')
+    .replace(/\.\.+/g, '.')
+    .replace(/^[\s.]+|[\s.]+$/g, '')
+    .slice(0, 200);
+  return cleaned || fallback;
+}
+
+function normalizeExportMimeType(format: ExportFormat, rawMime: string | undefined): string {
+  const expected = EXPECTED_MIME[format];
+  if (!rawMime || typeof rawMime !== 'string') return expected;
+  const base = rawMime.split(';')[0]?.trim().toLowerCase() ?? '';
+  return base === expected ? rawMime.trim() : expected;
+}
+
+/** Wraps a plugin `ExportResult` (`string` or `ArrayBuffer`) into a downloadable `Blob` with a sanitized filename and validated MIME type. */
 export function exportResultToBlob(
   format: ExportFormat,
   result: ExportResult,
   fallbackBaseName = 'oaks-export',
 ): ExportBlobResult {
+  const mimeType = normalizeExportMimeType(format, result.mimeType);
   const part: BlobPart =
     typeof result.data === 'string' ? result.data : new Uint8Array(result.data);
-  const blob = new Blob([part], { type: result.mimeType });
-  const filename = result.filename || `${fallbackBaseName}.${DEFAULT_EXT[format]}`;
-  return { blob, filename, mimeType: result.mimeType };
+  const blob = new Blob([part], { type: mimeType });
+  const fallback = `${fallbackBaseName}.${DEFAULT_EXT[format]}`;
+  const filename = sanitizeFilename(result.filename, fallback);
+  return { blob, filename, mimeType };
 }
 
 /** Initiates a browser file download for a `Blob` via a temporary object URL. */

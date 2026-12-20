@@ -4,7 +4,7 @@ import {
   resolveLocalizedManifestMetadata,
   validatePluginManifest,
 } from './manifest-validator.js';
-import { createPlugin } from './client.js';
+import { createPlugin, OaksProtocolError } from './client.js';
 import type { InitPayload, PluginToShellMessage, ShellToPluginMessage } from './types.js';
 
 const validManifest = {
@@ -320,6 +320,95 @@ describe('@oaksjs/plugin runtime client', () => {
     expect(
       receivedFromPlugin.some((m) => m.kind === 'notification' && m.method === 'cancelRequest'),
     ).toBe(true);
+
+    handle.destroy();
+    channel.port1.close();
+  });
+
+  it('preserves OaksProtocolError.code in onExport and aborts pending exports on cancelRequest', async () => {
+    const channel = new MessageChannel();
+    const responses: Array<{ requestId: string; payload: unknown }> = [];
+    let exportSignalAborted = false;
+
+    channel.port1.onmessage = (ev: MessageEvent<PluginToShellMessage>) => {
+      const msg = ev.data;
+      if (msg.kind === 'notification' && msg.method === 'booted') {
+        const init: InitPayload = {
+          protocolVersion: '1',
+          paneId: 'pane-exp',
+          activeFormat: 'simple',
+          locale: 'en',
+          theme: 'light',
+          rootPersonId: 'I1',
+          selectedPersonId: 'I1',
+          settings: {},
+          pluginState: null,
+          sourceInfo: { id: 'demo', label: 'Demo', nativeFormat: 'gedcom', isEager: true },
+        };
+        channel.port1.postMessage({
+          kind: 'notification',
+          method: 'init',
+          params: init,
+        } satisfies ShellToPluginMessage);
+      } else if (msg.kind === 'response') {
+        responses.push({ requestId: msg.requestId, payload: msg.payload });
+      }
+    };
+    channel.port1.start();
+
+    const handle = createPlugin<'simple'>(
+      {
+        onInit() {
+          return { settingsSchema: { sections: [] }, supportedExports: ['svg', 'pdf'] };
+        },
+        onExport(format, _options, _ctx, signal) {
+          if (format === 'pdf') {
+            throw new OaksProtocolError({
+              code: 'UNSUPPORTED_FORMAT',
+              message: 'PDF disabled in test',
+            });
+          }
+          return new Promise((_resolve, reject) => {
+            signal?.addEventListener('abort', () => {
+              exportSignalAborted = true;
+              reject(new DOMException('aborted', 'AbortError'));
+            });
+          });
+        },
+      },
+      { port: channel.port2 },
+    );
+
+    await new Promise((r) => setTimeout(r, 20));
+    channel.port1.postMessage({
+      kind: 'request',
+      requestId: 'exp_err',
+      method: 'export',
+      params: { format: 'pdf' },
+    } satisfies ShellToPluginMessage);
+    channel.port1.postMessage({
+      kind: 'request',
+      requestId: 'exp_cancel',
+      method: 'export',
+      params: { format: 'svg' },
+    } satisfies ShellToPluginMessage);
+    await new Promise((r) => setTimeout(r, 20));
+    channel.port1.postMessage({
+      kind: 'notification',
+      method: 'cancelRequest',
+      params: { requestId: 'exp_cancel' },
+    } satisfies ShellToPluginMessage);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(exportSignalAborted).toBe(true);
+    expect(responses.find((r) => r.requestId === 'exp_err')?.payload).toEqual({
+      ok: false,
+      error: { code: 'UNSUPPORTED_FORMAT', message: 'PDF disabled in test' },
+    });
+    expect(responses.find((r) => r.requestId === 'exp_cancel')?.payload).toEqual({
+      ok: false,
+      error: { code: 'CANCELLED', message: 'Export cancelled' },
+    });
 
     handle.destroy();
     channel.port1.close();

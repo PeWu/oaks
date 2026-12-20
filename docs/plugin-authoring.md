@@ -48,10 +48,10 @@ npm install -D @oaksjs/devtools typescript
     "validate": "oaks validate --manifest dist/manifest.json"
   },
   "dependencies": {
-    "@oaksjs/plugin": "^0.1.1"
+    "@oaksjs/plugin": "^0.1.6"
   },
   "devDependencies": {
-    "@oaksjs/devtools": "^0.2.1",
+    "@oaksjs/devtools": "^0.3.2",
     "typescript": "^5.8.3"
   }
 }
@@ -387,14 +387,15 @@ async function loadAncestors(personId: string, generations: number, ctx: OaksPlu
 
 To avoid repeating boilerplate across plugins while keeping core `@oaksjs/plugin` under 2 KB, import optional tree-shakeable utilities from `@oaksjs/plugin/helpers`:
 
-- **Safe escaping:** `escapeHtml`, `escapeXml`
+- **Safe escaping & sanitization:** `escapeHtml`, `escapeXml`, `formatPersonDisplayName`, `sanitizeSex`, `sanitizeCssColor`, `isColorDark`
+- **Auto-mount & settings:** `autoMountPlugin` (skips mounting under Node/Vitest), `mergeSettings`, `isPartialSubgraph`
 - **Bundled CSS & assets:** `injectStyle` + ambient declarations via `/// <reference types="@oaksjs/plugin/assets" />` (or `import type {} from '@oaksjs/plugin/assets'`)
 - **Dates & lifespans:** `formatSimpleDate`, `formatYear`, `formatLifespan`
 - **Graph indexing & lazy merging:** `indexSimpleData`, `mergeSimpleData`
 - **Portrait caching:** `createMediaCache`
 - **Cancellation & race-free renders:** `createRenderController`, `isCancelledError`
-- **CSP-safe standalone exports:** `arrayBufferToDataUrl`, `blobUrlToDataUrl`, `inlineSvgBlobImages`, `serializeSvg`, `svgToPngArrayBuffer`
-- **Theme tokens & consistent chrome:** `OAKS_THEME_CSS`, `applyOaksTheme`, `createCanvasToolbar`, `createSelectionPill`, `createNoticeBanner`, `createEmptyState`
+- **CSP-safe standalone exports:** `arrayBufferToDataUrl`, `blobUrlToDataUrl`, `inlineSvgBlobImages`, `serializeSvg`, `svgToCanvas`, `svgToPngArrayBuffer`, `wrapSvgPrintHtml`
+- **Theme tokens, SVG viewport & consistent chrome:** `OAKS_THEME_CSS`, `applyOaksTheme`, `createSvgViewport`, `createCanvasToolbar`, `createSelectionPill`, `createNoticeBanner`, `createEmptyState`
 
 ---
 
@@ -550,7 +551,7 @@ You can also point Playwright directly at `http://127.0.0.1:4173/` (waiting for 
 
 Write fast unit and integration tests directly in your plugin repository with Vitest (no monorepo checkout required):
 
-- **Protocol unit tests (no browser required):** Create a `MessageChannel` and pass `port2` via `createPlugin(callbacks, { port: channel.port2 })`, then drive `init`, `setRootPerson`, `setSettings`, and `export` over `channel.port1`.
+- **Protocol unit tests (no browser required):** Use `createMockPluginHost` from `@oaksjs/devtools/test-harness` (or `@oaksjs/devtools`) to drive `init`, queries, `cancelRequest`, `setRootPerson`, `setSettings`, `setLocale`, `setTheme`, and `exportChart` over an in-memory `MessageChannel` paired with `createPlugin(callbacks, { port: host.port })` (use `autoMountPlugin` in your plugin entry so importing it in Vitest never auto-mounts).
 - **Full `PaneSession` integration tests:** Install `@oaksjs/shell` in `devDependencies` and pair `PaneSession` with the built-in test sources from `@oaksjs/devtools/mock-datasources` (`createBuiltInDataSources()`, `RICH_DEMO_GEDCOM`, `SINGLE_PERSON_GEDCOM`, `EMPTY_GEDCOM`, `FaultInjectingLazyDataSource`, `MockWikiTreeDataSource`).
 
 ### 5.3 Live HMR via Developer Mode

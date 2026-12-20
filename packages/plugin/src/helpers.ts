@@ -3,10 +3,18 @@
  * Import via `@oaksjs/plugin/helpers` so plugins that don't need them pay 0 bytes.
  * Zero runtime dependencies.
  */
-import { getTrackedMediaBlob, OaksProtocolError, type OaksPluginContext } from './client.js';
+import {
+  createPlugin,
+  getTrackedMediaBlob,
+  OaksProtocolError,
+  type OaksPluginCallbacks,
+  type OaksPluginContext,
+  type OaksPluginHandle,
+} from './client.js';
 import type {
   DataFormat,
   SettingsValues,
+  Sex,
   SimpleData,
   SimpleDate,
   SimpleDateParts,
@@ -844,8 +852,8 @@ export async function serializeSvg(
   return new XMLSerializer().serializeToString(clone);
 }
 
-/** Options controlling SVG rasterization and PNG encoding in `svgToPngArrayBuffer`. */
-export interface SvgToPngOptions {
+/** Options controlling SVG rasterization onto an `HTMLCanvasElement` in `svgToCanvas`. */
+export interface SvgToCanvasOptions {
   /** Pixel scale factor. Defaults to `2`. */
   scale?: number;
   /** Optional canvas background fill (e.g. `'#ffffff'`). Defaults to transparent. */
@@ -863,6 +871,9 @@ export interface SvgToPngOptions {
   /** Optional CSS selectors of interactive chrome elements to strip before rasterizing. */
   stripSelectors?: string[];
 }
+
+/** Options controlling SVG rasterization and PNG encoding in `svgToPngArrayBuffer`. */
+export type SvgToPngOptions = SvgToCanvasOptions;
 
 function parsePixelAttribute(raw: string | null): number | undefined {
   if (!raw) return undefined;
@@ -892,13 +903,14 @@ function measureSvgDimensions(svg: SVGSVGElement): { width: number; height: numb
 }
 
 /**
- * Rasterizes an `SVGSVGElement` to a PNG `ArrayBuffer` (suitable for zero-copy
- * transfer from `onExport('png')`).
+ * Rasterizes an `SVGSVGElement` onto an `HTMLCanvasElement` (validating finite
+ * positive `scale`/dimensions, guarding 2D context creation, and wrapping image
+ * load errors as `Error`).
  */
-export async function svgToPngArrayBuffer(
+export async function svgToCanvas(
   svgElement: SVGSVGElement,
-  options: SvgToPngOptions = {},
-): Promise<ArrayBuffer> {
+  options: SvgToCanvasOptions = {},
+): Promise<HTMLCanvasElement> {
   const measured = measureSvgDimensions(svgElement);
   const rawWidth = options.width ?? measured.width;
   const rawHeight = options.height ?? measured.height;
@@ -913,7 +925,7 @@ export async function svgToPngArrayBuffer(
     throw new Error('SVG dimensions must be positive finite numbers');
   }
   if (!Number.isFinite(rawScale) || rawScale <= 0) {
-    throw new Error('PNG export scale must be a positive finite number');
+    throw new Error('SVG rasterization scale must be a positive finite number');
   }
 
   const width = Math.max(1, Math.round(rawWidth));
@@ -957,17 +969,61 @@ export async function svgToPngArrayBuffer(
     }
     ctx2d.scale(scale, scale);
     ctx2d.drawImage(img, 0, 0, width, height);
-
-    const pngBlob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error('Canvas PNG encoding failed'))),
-        'image/png',
-      );
-    });
-    return await pngBlob.arrayBuffer();
+    return canvas;
   } finally {
     URL.revokeObjectURL(url);
   }
+}
+
+/**
+ * Rasterizes an `SVGSVGElement` to a PNG `ArrayBuffer` (suitable for zero-copy
+ * transfer from `onExport('png')`).
+ */
+export async function svgToPngArrayBuffer(
+  svgElement: SVGSVGElement,
+  options: SvgToPngOptions = {},
+): Promise<ArrayBuffer> {
+  const canvas = await svgToCanvas(svgElement, options);
+  const pngBlob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('Canvas PNG encoding failed'))),
+      'image/png',
+    );
+  });
+  return pngBlob.arrayBuffer();
+}
+
+/** Options for `wrapSvgPrintHtml`. */
+export interface WrapSvgPrintHtmlOptions {
+  title: string;
+  locale?: string;
+  orientation?: 'portrait' | 'landscape';
+}
+
+/**
+ * Wraps standalone SVG markup in a clean, light-paper printable HTML document
+ * suitable for returning from `onExport('print-html')`.
+ */
+export function wrapSvgPrintHtml(svgText: string, options: WrapSvgPrintHtmlOptions): string {
+  const langAttr = options.locale ? ` lang="${escapeHtml(options.locale)}"` : '';
+  const orientation = options.orientation === 'portrait' ? 'portrait' : 'landscape';
+  const title = escapeHtml(options.title);
+  return `<!DOCTYPE html>
+<html${langAttr}>
+<head>
+<meta charset="utf-8">
+<title>${title}</title>
+<style>
+@page { size: ${orientation}; margin: 12mm; }
+html, body { margin: 0; padding: 0; background: #ffffff; color: #0f172a; font-family: system-ui, -apple-system, sans-serif; }
+body { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; padding: 12px; box-sizing: border-box; }
+svg { max-width: 100%; max-height: 100%; height: auto; display: block; }
+</style>
+</head>
+<body>
+${svgText}
+</body>
+</html>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -984,6 +1040,7 @@ export const OAKS_THEME_CSS = `:root {
   --oaks-bg: #ffffff;
   --oaks-canvas: #f8fafc;
   --oaks-surface: rgba(255, 255, 255, 0.94);
+  --oaks-surface-solid: #f8fafc;
   --oaks-surface-hover: #f1f5f9;
   --oaks-text: #0f172a;
   --oaks-text-muted: #64748b;
@@ -1006,6 +1063,7 @@ export const OAKS_THEME_CSS = `:root {
   --oaks-bg: #0f172a;
   --oaks-canvas: #0f172a;
   --oaks-surface: rgba(30, 41, 59, 0.94);
+  --oaks-surface-solid: #1e293b;
   --oaks-surface-hover: #334155;
   --oaks-text: #f1f5f9;
   --oaks-text-muted: #94a3b8;
@@ -1116,6 +1174,7 @@ export const OAKS_THEME_CSS = `:root {
   .oaks-selection-pill {
     bottom: 60px;
     max-width: calc(100% - 28px);
+    flex-wrap: wrap;
     overflow: hidden;
   }
 }
@@ -1136,6 +1195,15 @@ export const OAKS_THEME_CSS = `:root {
   font-size: 12px;
   line-height: 1.35;
   box-shadow: var(--oaks-shadow);
+}
+.oaks-notice.oaks-notice-inline {
+  position: static;
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  max-width: none;
+  box-sizing: border-box;
+  box-shadow: none;
 }
 .oaks-notice-close {
   border: none;
@@ -1181,6 +1249,7 @@ export interface CanvasToolbarLabels {
   zoomOut: string;
   zoomFit: string;
   zoomIn: string;
+  center?: string;
 }
 
 export interface CanvasToolbarOptions {
@@ -1188,6 +1257,10 @@ export interface CanvasToolbarOptions {
   onZoomOut: () => void;
   onFit: () => void;
   onZoomIn: () => void;
+  /** Optional 4th button (`⌖`) to recenter on the root/focused person. */
+  onCenter?: () => void;
+  /** Fallback accessible label/title for the optional `⌖` button when `labels.center` is omitted. */
+  centerLabel?: string;
 }
 
 export interface CanvasToolbarHandle {
@@ -1195,7 +1268,7 @@ export interface CanvasToolbarHandle {
   setLabels(labels: CanvasToolbarLabels): void;
 }
 
-/** Creates a consistent bottom-right pan/zoom toolbar (`−`, `⤢`, `+`). */
+/** Creates a consistent bottom-right pan/zoom toolbar (`−`, `⤢`, `+`, and optional `⌖`). */
 export function createCanvasToolbar(options: CanvasToolbarOptions): CanvasToolbarHandle {
   const el = document.createElement('div');
   el.className = 'oaks-toolbar';
@@ -1218,6 +1291,15 @@ export function createCanvasToolbar(options: CanvasToolbarOptions): CanvasToolba
   inBtn.textContent = '+';
   inBtn.addEventListener('click', options.onZoomIn);
 
+  let centerBtn: HTMLButtonElement | null = null;
+  if (options.onCenter) {
+    centerBtn = document.createElement('button');
+    centerBtn.type = 'button';
+    centerBtn.className = 'oaks-toolbar-btn';
+    centerBtn.textContent = '⌖';
+    centerBtn.addEventListener('click', options.onCenter);
+  }
+
   const setLabels = (labels: CanvasToolbarLabels) => {
     outBtn.title = labels.zoomOut;
     outBtn.setAttribute('aria-label', labels.zoomOut);
@@ -1225,10 +1307,19 @@ export function createCanvasToolbar(options: CanvasToolbarOptions): CanvasToolba
     fitBtn.setAttribute('aria-label', labels.zoomFit);
     inBtn.title = labels.zoomIn;
     inBtn.setAttribute('aria-label', labels.zoomIn);
+    if (centerBtn) {
+      const centerText = labels.center ?? options.centerLabel ?? 'Center';
+      centerBtn.title = centerText;
+      centerBtn.setAttribute('aria-label', centerText);
+    }
   };
 
   setLabels(options.labels);
-  el.append(outBtn, fitBtn, inBtn);
+  if (centerBtn) {
+    el.append(outBtn, fitBtn, inBtn, centerBtn);
+  } else {
+    el.append(outBtn, fitBtn, inBtn);
+  }
   return { element: el, setLabels };
 }
 
@@ -1285,6 +1376,11 @@ export function createSelectionPill(): SelectionPillHandle {
   };
 }
 
+export interface NoticeBannerOptions {
+  /** Layout variant: `'overlay'` (default top-left floating pill) or `'inline'` (normal document flow). */
+  variant?: 'overlay' | 'inline';
+}
+
 export interface NoticeBannerHandle {
   element: HTMLDivElement;
   show(message: string, dismissLabel: string): void;
@@ -1293,10 +1389,10 @@ export interface NoticeBannerHandle {
   resetDismissed(): void;
 }
 
-/** Creates a consistent dismissible top-left status/partial-dataset banner. */
-export function createNoticeBanner(): NoticeBannerHandle {
+/** Creates a consistent dismissible status/partial-dataset banner (`'overlay'` or `'inline'`). */
+export function createNoticeBanner(options?: NoticeBannerOptions): NoticeBannerHandle {
   const el = document.createElement('div');
-  el.className = 'oaks-notice';
+  el.className = options?.variant === 'inline' ? 'oaks-notice oaks-notice-inline' : 'oaks-notice';
   el.setAttribute('role', 'status');
   el.hidden = true;
   let dismissed = false;
@@ -1346,6 +1442,8 @@ export interface EmptyStateHandle {
 export function createEmptyState(): EmptyStateHandle {
   const el = document.createElement('div');
   el.className = 'oaks-empty';
+  el.setAttribute('role', 'status');
+  el.setAttribute('aria-live', 'polite');
   el.hidden = true;
 
   return {
@@ -1526,15 +1624,24 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
   let lastFocusPoint: [number, number] | undefined;
 
   let dragging = false;
+  let activePointerId: number | null = null;
   let hasDraggedPastThreshold = false;
   let suppressNextClick = false;
+  let suppressClickTimer: ReturnType<typeof setTimeout> | null = null;
   let downClientX = 0;
   let downClientY = 0;
   let startX = 0;
   let startY = 0;
 
+  const clearSuppressTimer = () => {
+    if (suppressClickTimer !== null) {
+      clearTimeout(suppressClickTimer);
+      suppressClickTimer = null;
+    }
+  };
+
   const onPointerMove = (e: PointerEvent) => {
-    if (!dragging) return;
+    if (!dragging || e.pointerId !== activePointerId) return;
     if (!hasDraggedPastThreshold) {
       if (Math.hypot(e.clientX - downClientX, e.clientY - downClientY) < dragThresholdPx) {
         return;
@@ -1548,18 +1655,25 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
     applyTransform();
   };
 
-  const endDrag = () => {
-    if (!dragging) return;
+  const endDrag = (e: PointerEvent) => {
+    if (!dragging || e.pointerId !== activePointerId) return;
     if (hasDraggedPastThreshold) {
       suppressNextClick = true;
+      clearSuppressTimer();
+      suppressClickTimer = setTimeout(() => {
+        suppressNextClick = false;
+        suppressClickTimer = null;
+      }, 0);
     }
     dragging = false;
+    activePointerId = null;
     hasDraggedPastThreshold = false;
     viewportEl?.classList.remove('is-dragging');
   };
 
   const onCaptureClick = (e: MouseEvent) => {
     if (!suppressNextClick) return;
+    clearSuppressTimer();
     suppressNextClick = false;
     e.preventDefault();
     e.stopPropagation();
@@ -1636,9 +1750,11 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
     app.append(...nodes);
 
     viewportEl.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || activePointerId !== null) return;
       if (dragIgnoreSelector && (e.target as Element | null)?.closest(dragIgnoreSelector)) return;
+      clearSuppressTimer();
       dragging = true;
+      activePointerId = e.pointerId;
       hasDraggedPastThreshold = false;
       suppressNextClick = false;
       downClientX = e.clientX;
@@ -1756,6 +1872,7 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
   }
 
   function destroy() {
+    clearSuppressTimer();
     resizeObserver?.disconnect();
     resizeObserver = null;
     window.removeEventListener('pointermove', onPointerMove);
@@ -1771,6 +1888,7 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
     notice = null;
     emptyState = null;
     dragging = false;
+    activePointerId = null;
     hasDraggedPastThreshold = false;
     suppressNextClick = false;
   }
@@ -1804,4 +1922,115 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
     },
     destroy,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Auto-Mount, Display Name, Sex & Color Sanitization Helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Mounts an OAKS plugin in browser environments while skipping execution under
+ * Node / Vitest test runners (avoiding side-effect mounts when importing plugin
+ * modules in unit tests).
+ */
+export function autoMountPlugin<F extends DataFormat = DataFormat>(
+  createCallbacks: () => OaksPluginCallbacks<F>,
+): OaksPluginHandle | null {
+  const g = globalThis as {
+    __vitest_worker__?: unknown;
+    process?: { env?: Record<string, string | undefined> };
+  };
+  if (
+    typeof window === 'undefined' ||
+    Boolean(g.__vitest_worker__) ||
+    Boolean(g.process?.env?.VITEST)
+  ) {
+    return null;
+  }
+  return createPlugin<F>(createCallbacks());
+}
+
+/**
+ * Formats a `SimpleIndividual`'s display name consistently across plugins,
+ * falling back to `[given, surname]` and finally `fallback` (`'N.N.'`).
+ */
+export function formatPersonDisplayName(
+  ind: Pick<SimpleIndividual, 'name'> | null | undefined,
+  fallback = 'N.N.',
+): string {
+  const full = ind?.name?.full?.trim();
+  if (full) return full;
+  const parts = [ind?.name?.given?.trim(), ind?.name?.surname?.trim()].filter(Boolean);
+  if (parts.length > 0) return parts.join(' ');
+  return fallback;
+}
+
+/** Normalizes any untrusted sex value to a valid GEDCOM 7.0 `Sex` code (`'M' | 'F' | 'X' | 'U'`). */
+export function sanitizeSex(sex: unknown): Sex {
+  if (typeof sex === 'string') {
+    const upper = sex.trim().toUpperCase();
+    if (upper === 'M' || upper === 'F' || upper === 'X' || upper === 'U') {
+      return upper;
+    }
+  }
+  return 'U';
+}
+
+const SAFE_HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+const SAFE_FUNC_COLOR_RE = /^(?:rgba?|hsla?)\(\s*[0-9.%deg\s,/+-]+\s*\)$/i;
+const SAFE_VAR_COLOR_RE = /^var\(\s*--[a-zA-Z0-9_-]+(?:\s*,\s*#[0-9a-fA-F]{3,8})?\s*\)$/;
+const SAFE_NAMED_COLOR_RE = /^[a-zA-Z]{3,20}$/;
+
+/**
+ * Validates an untrusted CSS color string (e.g. from settings) against safe
+ * hex, `rgb()`/`rgba()`/`hsl()`/`hsla()`, `var(--...)`, or named color forms,
+ * returning `fallback` if invalid or containing unsafe tokens.
+ */
+export function sanitizeCssColor(color: string | undefined, fallback: string): string {
+  if (typeof color !== 'string') return fallback;
+  const trimmed = color.trim();
+  if (!trimmed || trimmed.length > 80) return fallback;
+  if (
+    SAFE_HEX_COLOR_RE.test(trimmed) ||
+    SAFE_FUNC_COLOR_RE.test(trimmed) ||
+    SAFE_VAR_COLOR_RE.test(trimmed) ||
+    SAFE_NAMED_COLOR_RE.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return fallback;
+}
+
+/**
+ * Returns `true` when a CSS hex (`#RGB`/`#RRGGBB`) or `rgb()`/`rgba()` color
+ * has low relative luminance (< 0.5), useful for choosing light vs. dark foreground text.
+ */
+export function isColorDark(color: string): boolean {
+  const trimmed = color.trim();
+  let r: number;
+  let g: number;
+  let b: number;
+
+  if (SAFE_HEX_COLOR_RE.test(trimmed)) {
+    const hex = trimmed.slice(1);
+    if (hex.length === 3 || hex.length === 4) {
+      r = parseInt(hex[0]! + hex[0]!, 16);
+      g = parseInt(hex[1]! + hex[1]!, 16);
+      b = parseInt(hex[2]! + hex[2]!, 16);
+    } else {
+      r = parseInt(hex.slice(0, 2), 16);
+      g = parseInt(hex.slice(2, 4), 16);
+      b = parseInt(hex.slice(4, 6), 16);
+    }
+  } else {
+    const rgbMatch = /^rgba?\(\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)/i.exec(trimmed);
+    if (!rgbMatch) return false;
+    r = Number(rgbMatch[1]);
+    g = Number(rgbMatch[2]);
+    b = Number(rgbMatch[3]);
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return false;
+  }
+
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance < 0.5;
 }

@@ -12,6 +12,7 @@ import {
   type PluginToShellMessage,
   type PluginToShellRequest,
   type ProtocolError,
+  type QueryCapability,
   type ReadyPayload,
   type SettingsSchema,
   type SettingsValues,
@@ -89,9 +90,16 @@ export interface DevModeTarget {
   title?: string;
 }
 
+/** Optional timeout and cancellation controls for `PaneSession.export()`. */
+export interface ExportCallOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
 interface PendingExport {
   resolve: (result: ExportResult) => void;
   reject: (err: Error) => void;
+  cleanup: () => void;
 }
 
 /**
@@ -118,6 +126,7 @@ export class PaneSession {
 
   private state: PaneSessionState = 'idle';
   private activeFormat: DataFormat | null = null;
+  private allowedQueries: ReadonlySet<QueryCapability> | null = null;
   private readyPayload: ReadyPayload | null = null;
   private iframe: HTMLIFrameElement | null = null;
   private port: MessagePort | null = null;
@@ -196,6 +205,7 @@ export class PaneSession {
 
     this.teardownIframeOnly();
     this.activeFormat = activeFormat;
+    this.allowedQueries = new Set(verified.manifest.capabilities.queries);
     this.setState('booting');
 
     const nonce = generateCryptoHex(16);
@@ -279,6 +289,7 @@ export class PaneSession {
     this.lastDevTarget = target;
     this.teardownIframeOnly();
     this.activeFormat = activeFormat;
+    this.allowedQueries = null;
     this.setState('booting');
 
     const bootstrapToken = generateCryptoHex(16);
@@ -378,13 +389,59 @@ export class PaneSession {
   // Export RPC
   // -------------------------------------------------------------------------
 
-  export(format: ExportFormat, options?: ExportOptions): Promise<ExportResult> {
+  export(
+    format: ExportFormat,
+    options?: ExportOptions,
+    callOptions?: ExportCallOptions,
+  ): Promise<ExportResult> {
     if (!this.port || this.state !== 'ready') {
       return Promise.reject(new Error('Plugin is not ready for export'));
     }
+    if (callOptions?.signal?.aborted) {
+      return Promise.reject(new DOMException('Export cancelled', 'AbortError'));
+    }
     const requestId = `s_exp_${++this.exportSeq}`;
     return new Promise<ExportResult>((resolve, reject) => {
-      this.pendingExports.set(requestId, { resolve, reject });
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const signal = callOptions?.signal;
+
+      const cleanup = () => {
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (signal) {
+          signal.removeEventListener('abort', onAbort);
+        }
+      };
+
+      const cancelAndReject = (err: Error) => {
+        const entry = this.pendingExports.get(requestId);
+        if (!entry) return;
+        this.pendingExports.delete(requestId);
+        cleanup();
+        this.post({ kind: 'notification', method: 'cancelRequest', params: { requestId } });
+        reject(err);
+      };
+
+      const onAbort = () => {
+        cancelAndReject(new DOMException('Export cancelled', 'AbortError'));
+      };
+
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      if (
+        callOptions?.timeoutMs !== undefined &&
+        Number.isFinite(callOptions.timeoutMs) &&
+        callOptions.timeoutMs > 0
+      ) {
+        timer = setTimeout(() => {
+          cancelAndReject(new Error(`Export timed out after ${callOptions.timeoutMs} ms`));
+        }, callOptions.timeoutMs);
+      }
+
+      this.pendingExports.set(requestId, { resolve, reject, cleanup });
       this.post({
         kind: 'request',
         requestId,
@@ -579,6 +636,7 @@ export class PaneSession {
             const pending = this.pendingExports.get(msg.requestId);
             if (!pending) return;
             this.pendingExports.delete(msg.requestId);
+            pending.cleanup();
             if (msg.payload.ok) {
               pending.resolve(msg.payload.result as ExportResult);
             } else {
@@ -699,11 +757,24 @@ export class PaneSession {
     };
 
     try {
+      const validationError = validatePluginRequestParams(req);
+      if (validationError) {
+        respondErr({ code: 'INVALID_PARAMS', message: validationError });
+        return;
+      }
+
       switch (req.method) {
         case 'getPeople':
         case 'getAncestors':
         case 'getDescendants':
         case 'getAll': {
+          if (this.allowedQueries && !this.allowedQueries.has(req.method)) {
+            respondErr({
+              code: 'FORBIDDEN',
+              message: `Query method "${req.method}" is not declared in manifest.capabilities.queries`,
+            });
+            return;
+          }
           const cacheKey = QueryCache.normalizeKey(req.method, {
             params: req.params ?? {},
             root: req.method === 'getAll' ? this.rootPersonId : undefined,
@@ -981,9 +1052,11 @@ export class PaneSession {
     }
     this.inflight.clear();
     for (const [, pending] of this.pendingExports) {
+      pending.cleanup();
       pending.reject(new Error('Pane session torn down'));
     }
     this.pendingExports.clear();
+    this.allowedQueries = null;
     if (this.port) {
       try {
         this.port.close();
@@ -1001,6 +1074,102 @@ export class PaneSession {
       this.iframe = null;
     }
     this.readyPayload = null;
+  }
+}
+
+function validatePluginRequestParams(req: PluginToShellRequest): string | null {
+  const params = (req as { params?: unknown }).params;
+  switch (req.method) {
+    case 'getPeople': {
+      if (!params || typeof params !== 'object' || Array.isArray(params)) {
+        return 'getPeople params must be an object';
+      }
+      const p = params as Record<string, unknown>;
+      if (!Array.isArray(p.ids) || !p.ids.every((id) => typeof id === 'string' && id.length > 0)) {
+        return 'getPeople params.ids must be an array of non-empty strings';
+      }
+      if (
+        p.depth !== undefined &&
+        (typeof p.depth !== 'number' || !Number.isFinite(p.depth) || p.depth < 0)
+      ) {
+        return 'getPeople params.depth must be a non-negative finite number';
+      }
+      for (const flag of [
+        'includeParents',
+        'includeSpouses',
+        'includeChildren',
+        'includeSiblings',
+      ]) {
+        if (p[flag] !== undefined && typeof p[flag] !== 'boolean') {
+          return `getPeople params.${flag} must be a boolean`;
+        }
+      }
+      return null;
+    }
+    case 'getAncestors':
+    case 'getDescendants': {
+      if (!params || typeof params !== 'object' || Array.isArray(params)) {
+        return `${req.method} params must be an object`;
+      }
+      const p = params as Record<string, unknown>;
+      if (typeof p.personId !== 'string' || p.personId.length === 0) {
+        return `${req.method} params.personId must be a non-empty string`;
+      }
+      if (
+        typeof p.generations !== 'number' ||
+        !Number.isFinite(p.generations) ||
+        p.generations < 0
+      ) {
+        return `${req.method} params.generations must be a non-negative finite number`;
+      }
+      return null;
+    }
+    case 'getAll': {
+      if (
+        params !== undefined &&
+        (typeof params !== 'object' || params === null || Array.isArray(params))
+      ) {
+        return 'getAll params must be an object if provided';
+      }
+      return null;
+    }
+    case 'getMedia': {
+      if (!params || typeof params !== 'object' || Array.isArray(params)) {
+        return 'getMedia params must be an object';
+      }
+      const p = params as Record<string, unknown>;
+      if (typeof p.mediaId !== 'string' || p.mediaId.length === 0) {
+        return 'getMedia params.mediaId must be a non-empty string';
+      }
+      if (
+        p.maxWidth !== undefined &&
+        (typeof p.maxWidth !== 'number' || !Number.isFinite(p.maxWidth) || p.maxWidth <= 0)
+      ) {
+        return 'getMedia params.maxWidth must be a positive finite number';
+      }
+      if (
+        p.maxHeight !== undefined &&
+        (typeof p.maxHeight !== 'number' || !Number.isFinite(p.maxHeight) || p.maxHeight <= 0)
+      ) {
+        return 'getMedia params.maxHeight must be a positive finite number';
+      }
+      return null;
+    }
+    case 'openPersonLink': {
+      if (!params || typeof params !== 'object' || Array.isArray(params)) {
+        return 'openPersonLink params must be an object';
+      }
+      const p = params as Record<string, unknown>;
+      if (typeof p.personId !== 'string' || p.personId.length === 0) {
+        return 'openPersonLink params.personId must be a non-empty string';
+      }
+      if (typeof p.url !== 'string' || p.url.length === 0) {
+        return 'openPersonLink params.url must be a non-empty string';
+      }
+      return null;
+    }
+    default:
+      return null;
   }
 }
 

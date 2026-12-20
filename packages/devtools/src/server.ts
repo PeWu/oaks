@@ -338,32 +338,45 @@ export async function startDevServer(options: DevServerOptions = {}): Promise<De
         }
       }
     }
-    // Also watch manifest.json and its auxiliary source pieces (package.json, readme, changelog)
+    // Watch manifestDir (and any separate aux file directories) by directory + filename filter
+    // so atomic-save editors (write temp + rename) keep triggering rebuilds reliably.
     const manifestDir = path.dirname(manifestPathAbs);
-    const auxFiles = new Set<string>([
-      manifestPathAbs,
-      path.join(manifestDir, 'package.json'),
+    const auxByDir = new Map<string, Set<string>>();
+    const addWatchedFile = (filePath: string) => {
+      const dir = path.dirname(filePath);
+      const name = path.basename(filePath);
+      let set = auxByDir.get(dir);
+      if (!set) {
+        set = new Set<string>();
+        auxByDir.set(dir, set);
+      }
+      set.add(name);
+    };
+    addWatchedFile(manifestPathAbs);
+    addWatchedFile(path.join(manifestDir, 'package.json'));
+    addWatchedFile(
       options.readme
         ? path.resolve(pluginDir, options.readme)
         : path.join(manifestDir, 'PLUGIN_README.md'),
+    );
+    addWatchedFile(
       options.changelog
         ? path.resolve(pluginDir, options.changelog)
         : path.join(manifestDir, 'CHANGELOG.md'),
-    ]);
-    try {
-      for (const entry of fs.readdirSync(manifestDir, { withFileTypes: true })) {
-        if (entry.isFile() && /^PLUGIN_README\.(.+)\.md$/.test(entry.name)) {
-          auxFiles.add(path.join(manifestDir, entry.name));
-        }
-      }
-    } catch {
-      // ignore
-    }
-    for (const filePath of auxFiles) {
-      if (!fs.existsSync(filePath)) continue;
+    );
+    for (const [dir, names] of auxByDir.entries()) {
+      if (!fs.existsSync(dir)) continue;
+      const isManifestDir = dir === manifestDir;
       try {
-        const mw = fs.watch(filePath, () => {
-          scheduleBuild();
+        const mw = fs.watch(dir, (_ev, filename) => {
+          if (!filename) {
+            scheduleBuild();
+            return;
+          }
+          const base = path.basename(String(filename));
+          if (names.has(base) || (isManifestDir && /^PLUGIN_README\.(.+)\.md$/.test(base))) {
+            scheduleBuild();
+          }
         });
         watchers.push(mw);
       } catch {

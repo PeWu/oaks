@@ -1,5 +1,16 @@
 # @oaksjs/devtools
 
+## 0.3.2
+
+### Patch Changes
+
+- Fix `createMockPluginHost`: support `'gedcom'` (`{ records: [] }`) and `'wikitree'` (`{ people: [] }`) default empty payloads, default `init.pluginState` to `null` (matching `PaneSession`), and fix `init.activeFormat` JSDoc.
+- Watch `manifestDir` with filename filtering in `startDevServer()` so atomic-save editors reliably trigger rebuilds.
+- Updated dependencies
+  - @oaksjs/plugin@0.1.6
+  - @oaksjs/shell@0.2.4
+  - @oaksjs/datasource@0.2.5
+
 ## 0.3.1
 
 ### Patch Changes

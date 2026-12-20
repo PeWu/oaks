@@ -1,5 +1,16 @@
 # @oaksjs/shell
 
+## 0.2.4
+
+### Patch Changes
+
+- Fix `buildPrintHtmlDocument()` CSP bypass by parsing via `DOMParser` (or stripping comments and unconditionally prepending a host-owned `<head>` with `PRINT_HTML_CSP`) instead of regex-injecting into untrusted HTML.
+- Enforce `manifest.capabilities.queries` in `PaneSession` (`srcdoc` mode rejects undeclared query methods with `FORBIDDEN`) and validate plugin RPC `params` shapes (`INVALID_PARAMS` on malformed inputs).
+- Add optional `{ timeoutMs, signal }` cancellation controls to `PaneSession.export()`, and sanitize exported filenames and validate MIME types per format in `exportResultToBlob()`.
+- Support Unicode non-Latin scripts in `HybridPersonSearch` tokenization (`/[^\p{L}\p{N}]+/u`) and sync `--oaks-surface-solid` theme tokens in `buildSrcdocHtml()` with `@oaksjs/plugin/helpers`.
+- Updated dependencies
+  - @oaksjs/plugin@0.1.6
+
 ## 0.2.3
 
 ### Patch Changes
