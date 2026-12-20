@@ -1,5 +1,11 @@
 # @oaksjs/devtools
 
+## 0.3.1
+
+### Patch Changes
+
+- Add `createMockPluginHost` `MessageChannel`-based protocol test harness (`@oaksjs/devtools/test-harness` and `@oaksjs/devtools`) for Vitest plugin lifecycle testing.
+
 ## 0.3.0
 
 ### Minor Changes

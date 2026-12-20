@@ -6,6 +6,7 @@
 import { getTrackedMediaBlob, OaksProtocolError, type OaksPluginContext } from './client.js';
 import type {
   DataFormat,
+  SettingsValues,
   SimpleData,
   SimpleDate,
   SimpleDateParts,
@@ -13,6 +14,8 @@ import type {
   SimpleEvent,
   SimpleFamily,
   SimpleIndividual,
+  SourceInfo,
+  SubgraphResponse,
   ThemeMode,
 } from './types.js';
 
@@ -1106,6 +1109,16 @@ export const OAKS_THEME_CSS = `:root {
   background: var(--oaks-accent);
   color: #ffffff;
 }
+[data-theme="dark"] .oaks-pill-btn:hover {
+  color: #0f172a;
+}
+@media (max-width: 420px) {
+  .oaks-selection-pill {
+    bottom: 60px;
+    max-width: calc(100% - 28px);
+    overflow: hidden;
+  }
+}
 .oaks-notice {
   position: absolute;
   top: 12px;
@@ -1344,5 +1357,451 @@ export function createEmptyState(): EmptyStateHandle {
     hide() {
       el.hidden = true;
     },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Settings, Partial-Subgraph & Shared SVG Pan/Zoom Viewport Helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Merges incoming host settings onto plugin defaults so omitted keys always
+ * restore their default values cleanly.
+ */
+export function mergeSettings<T extends SettingsValues>(
+  defaults: T,
+  incoming?: SettingsValues | null,
+): T {
+  return { ...defaults, ...(incoming ?? {}) } as T;
+}
+
+/**
+ * Determines whether a subgraph response represents a truncated / partial remote
+ * dataset that warrants a user-facing notice banner. Scoped queries (`getPeople`,
+ * `getAncestors`, `getDescendants`) normally return `complete: false` even on
+ * eager local GEDCOM files, so this only flags partial state when `scope.truncated`
+ * is true or the source itself is lazy/non-eager.
+ */
+export function isPartialSubgraph(
+  res: Pick<SubgraphResponse<unknown>, 'complete' | 'scope'>,
+  sourceInfo?: Pick<SourceInfo, 'isEager'> | null,
+): boolean {
+  if (res.scope?.truncated === true) return true;
+  if (sourceInfo && sourceInfo.isEager === false && res.complete === false) return true;
+  return false;
+}
+
+export interface SvgViewportOptions {
+  /** DOM `id` assigned to the created `<svg>` element. */
+  svgId: string;
+  /** ARIA role for the `<svg>` element. Defaults to `'region'` (never `'img'` when interactive children exist). */
+  svgRole?: string;
+  /** Initial `aria-label` for the `<svg>` element. */
+  ariaLabel?: string;
+  /** Optional CSS class on the pan/zoom wrapper `<div>`. Defaults to `'oaks-svg-viewport'`. */
+  viewportClass?: string;
+  /** Optional `<style id="...">` for plugin-specific CSS injected after `OAKS_THEME_CSS`. */
+  styleId?: string;
+  /** Optional plugin-specific CSS string injected on mount. */
+  extraCss?: string;
+  /** Initial localized labels for the bottom-right zoom/fit toolbar. */
+  defaultToolbarLabels: CanvasToolbarLabels;
+  /** Include a top-left dismissible notice banner (`createNoticeBanner`). Defaults to `false`. */
+  withNoticeBanner?: boolean;
+  /** Minimum zoom scale. Defaults to `0.15`. */
+  minZoom?: number;
+  /** Maximum zoom scale. Defaults to `3`. */
+  maxZoom?: number;
+  /** Viewport edge padding in CSS pixels used by `fitToViewport`. Defaults to `24`. */
+  padding?: number;
+  /**
+   * Fit strategy when `fitToViewport()` is called without a `focus`/`origin` point:
+   * - `'contain'` (default): scales up or down within `[minZoom, maxZoom]` to fill the viewport.
+   * - `'clamped'`: caps initial scale at `1` (never upscales past 100%) and clamps to `max(0.2, scale)`.
+   */
+  fitMode?: 'contain' | 'clamped';
+  /** CSS transition string applied when `animate: true`. Defaults to `'transform 350ms ease-in-out'`. */
+  animationTransition?: string;
+  /**
+   * CSS selector matching elements where pointer-drag panning should NOT start.
+   * Defaults to `'button,.oaks-no-drag'`.
+   */
+  dragIgnoreSelector?: string;
+  /**
+   * Minimum pointer travel (in CSS pixels) before a drag begins, so clicks on
+   * cards still work smoothly even when panning can start over cards. Defaults to `3`.
+   */
+  dragThresholdPx?: number;
+  /** Optional mount target override (useful in unit tests); defaults to `document.getElementById('app')`. */
+  container?: HTMLElement | null;
+}
+
+export interface SvgViewportFitOptions {
+  animate?: boolean;
+  origin?: [number, number];
+  focus?: [number, number];
+}
+
+export interface SvgViewportHandle {
+  ensureMounted(): void;
+  setTheme(theme: ThemeMode): void;
+  getSvg(): SVGSVGElement | null;
+  getViewport(): HTMLDivElement | null;
+  setChartSize(size: [number, number]): void;
+  getChartSize(): [number, number];
+  resetZoomFlag(): void;
+  fitToViewport(options?: SvgViewportFitOptions): void;
+  compensateOriginShift(
+    nextOrigin: [number, number],
+    options?: { animate?: boolean; focus?: [number, number] },
+  ): void;
+  recenter(options?: { animate?: boolean }): void;
+  setNotice(message: string | null, dismissLabel?: string): void;
+  showEmpty(message: string): void;
+  hideEmpty(): void;
+  setAriaLabel(label: string): void;
+  setToolbarLabels(labels: CanvasToolbarLabels): void;
+  setSelectionPill(state: SelectionPillState | null): void;
+  destroy(): void;
+}
+
+const SVG_VIEWPORT_BASE_CSS = `#app {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--oaks-canvas);
+  color: var(--oaks-text);
+  user-select: none;
+}
+.oaks-svg-viewport {
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  overflow: hidden;
+  position: relative;
+}
+.oaks-svg-viewport.is-dragging {
+  cursor: grabbing;
+}
+.oaks-svg-viewport > svg {
+  transform-origin: 0 0;
+  display: block;
+  overflow: visible;
+}
+`;
+
+/**
+ * Creates a reusable pan/zoom SVG viewport controller with pointer-drag panning
+ * (including `pointercancel` and drag-threshold click suppression), cursor-anchored
+ * wheel zoom, center-anchored `+/-` toolbar buttons, `ResizeObserver` auto-refit,
+ * selection pill, optional notice banner, centered empty state, and clean teardown.
+ */
+export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandle {
+  const minZoom = options.minZoom ?? 0.15;
+  const maxZoom = options.maxZoom ?? 3;
+  const padding = options.padding ?? 24;
+  const fitMode = options.fitMode ?? 'contain';
+  const animationTransition = options.animationTransition ?? 'transform 350ms ease-in-out';
+  const dragIgnoreSelector = options.dragIgnoreSelector ?? 'button,.oaks-no-drag';
+  const dragThresholdPx = options.dragThresholdPx ?? 3;
+
+  let hostContainer: HTMLElement | null = null;
+  let svgEl: SVGSVGElement | null = null;
+  let viewportEl: HTMLDivElement | null = null;
+  let toolbar: CanvasToolbarHandle | null = null;
+  let pill: SelectionPillHandle | null = null;
+  let notice: NoticeBannerHandle | null = null;
+  let emptyState: EmptyStateHandle | null = null;
+  let resizeObserver: ResizeObserver | null = null;
+  let currentTheme: ThemeMode = 'light';
+
+  let zoom = 1;
+  let panX = padding;
+  let panY = padding;
+  let chartSize: [number, number] = [800, 600];
+  let hasChart = false;
+  let hasUserZoomed = false;
+  let lastOrigin: [number, number] | undefined;
+  let lastFocusPoint: [number, number] | undefined;
+
+  let dragging = false;
+  let hasDraggedPastThreshold = false;
+  let suppressNextClick = false;
+  let downClientX = 0;
+  let downClientY = 0;
+  let startX = 0;
+  let startY = 0;
+
+  const onPointerMove = (e: PointerEvent) => {
+    if (!dragging) return;
+    if (!hasDraggedPastThreshold) {
+      if (Math.hypot(e.clientX - downClientX, e.clientY - downClientY) < dragThresholdPx) {
+        return;
+      }
+      hasDraggedPastThreshold = true;
+      hasUserZoomed = true;
+      viewportEl?.classList.add('is-dragging');
+    }
+    panX = e.clientX - startX;
+    panY = e.clientY - startY;
+    applyTransform();
+  };
+
+  const endDrag = () => {
+    if (!dragging) return;
+    if (hasDraggedPastThreshold) {
+      suppressNextClick = true;
+    }
+    dragging = false;
+    hasDraggedPastThreshold = false;
+    viewportEl?.classList.remove('is-dragging');
+  };
+
+  const onCaptureClick = (e: MouseEvent) => {
+    if (!suppressNextClick) return;
+    suppressNextClick = false;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  function applyTransform(opts?: { animate?: boolean }) {
+    if (!svgEl) return;
+    svgEl.style.transition = opts?.animate ? animationTransition : 'none';
+    svgEl.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+  }
+
+  function zoomAt(factor: number, cx: number, cy: number) {
+    const nextZoom = Math.min(maxZoom, Math.max(minZoom, zoom * factor));
+    panX = cx - ((cx - panX) / zoom) * nextZoom;
+    panY = cy - ((cy - panY) / zoom) * nextZoom;
+    zoom = nextZoom;
+    hasUserZoomed = true;
+    applyTransform();
+  }
+
+  function zoomCenter(factor: number) {
+    const vw = viewportEl?.clientWidth || 800;
+    const vh = viewportEl?.clientHeight || 600;
+    zoomAt(factor, vw / 2, vh / 2);
+  }
+
+  function setTheme(theme: ThemeMode) {
+    currentTheme = theme === 'dark' ? 'dark' : 'light';
+    applyOaksTheme(currentTheme);
+  }
+
+  function ensureMounted() {
+    const app = options.container ?? document.getElementById('app');
+    if (!app || viewportEl) return;
+    hostContainer = app;
+
+    applyOaksTheme(currentTheme);
+    injectStyle(SVG_VIEWPORT_BASE_CSS, 'oaks-svg-viewport-styles');
+    if (options.extraCss) {
+      injectStyle(options.extraCss, options.styleId);
+    }
+
+    app.replaceChildren();
+
+    notice = options.withNoticeBanner ? createNoticeBanner() : null;
+    emptyState = createEmptyState();
+    pill = createSelectionPill();
+    toolbar = createCanvasToolbar({
+      labels: options.defaultToolbarLabels,
+      onZoomOut: () => zoomCenter(0.85),
+      onFit: () => {
+        hasUserZoomed = false;
+        fitToViewport({ animate: true });
+      },
+      onZoomIn: () => zoomCenter(1.18),
+    });
+
+    viewportEl = document.createElement('div');
+    viewportEl.className = options.viewportClass
+      ? `oaks-svg-viewport ${options.viewportClass}`
+      : 'oaks-svg-viewport';
+
+    svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svgEl.id = options.svgId;
+    svgEl.setAttribute('role', options.svgRole ?? 'region');
+    if (options.ariaLabel) {
+      svgEl.setAttribute('aria-label', options.ariaLabel);
+    }
+    viewportEl.appendChild(svgEl);
+
+    const nodes: Node[] = [viewportEl, emptyState.element];
+    if (notice) nodes.push(notice.element);
+    nodes.push(pill.element, toolbar.element);
+    app.append(...nodes);
+
+    viewportEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      if (dragIgnoreSelector && (e.target as Element | null)?.closest(dragIgnoreSelector)) return;
+      dragging = true;
+      hasDraggedPastThreshold = false;
+      suppressNextClick = false;
+      downClientX = e.clientX;
+      downClientY = e.clientY;
+      startX = e.clientX - panX;
+      startY = e.clientY - panY;
+    });
+    viewportEl.addEventListener('click', onCaptureClick, true);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
+
+    viewportEl.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.12 : 0.89;
+        const rect = viewportEl!.getBoundingClientRect();
+        zoomAt(factor, e.clientX - rect.left, e.clientY - rect.top);
+      },
+      { passive: false },
+    );
+
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        if (!hasUserZoomed && hasChart) {
+          fitToViewport({ animate: false, origin: lastOrigin, focus: lastFocusPoint });
+        }
+      });
+      resizeObserver.observe(viewportEl);
+    }
+  }
+
+  function fitToViewport(opts?: SvgViewportFitOptions) {
+    if (!viewportEl) return;
+    const vw = viewportEl.clientWidth || 800;
+    const vh = viewportEl.clientHeight || 600;
+    const [cw, ch] = chartSize;
+    if (cw <= 0 || ch <= 0) return;
+
+    if (opts?.origin) {
+      lastOrigin = opts.origin;
+    }
+    const target = opts?.focus ?? opts?.origin;
+    if (target) {
+      lastFocusPoint = target;
+      const [fx, fy] = target;
+      const minFit = Math.min(1, Math.min((vw - padding * 2) / cw, (vh - padding * 2) / ch));
+      zoom = Math.max(minFit, Math.min(zoom, 1.5));
+      panX = cw * zoom <= vw - 32 ? (vw - cw * zoom) / 2 : vw / 2 - fx * zoom;
+      panY = ch * zoom <= vh - 32 ? (vh - ch * zoom) / 2 : vh / 2 - fy * zoom;
+    } else {
+      lastFocusPoint = undefined;
+      const rawScale = Math.min((vw - padding * 2) / cw, (vh - padding * 2) / ch);
+      if (fitMode === 'clamped') {
+        zoom = Math.max(Math.max(0.2, minZoom), Math.min(1, rawScale));
+        panX = Math.max(padding, (vw - cw * zoom) / 2);
+        panY = Math.max(padding, (vh - ch * zoom) / 2);
+      } else {
+        zoom = Math.min(maxZoom, Math.max(minZoom, rawScale));
+        panX = (vw - cw * zoom) / 2;
+        panY = (vh - ch * zoom) / 2;
+      }
+    }
+    applyTransform({ animate: opts?.animate });
+  }
+
+  function compensateOriginShift(
+    nextOrigin: [number, number],
+    opts?: { animate?: boolean; focus?: [number, number] },
+  ) {
+    if (!lastOrigin) {
+      lastOrigin = nextOrigin;
+      if (opts?.focus) lastFocusPoint = opts.focus;
+      return;
+    }
+    const dx = lastOrigin[0] - nextOrigin[0];
+    const dy = lastOrigin[1] - nextOrigin[1];
+    lastOrigin = nextOrigin;
+    if (opts?.focus) {
+      lastFocusPoint = opts.focus;
+    } else if (lastFocusPoint && (dx !== 0 || dy !== 0)) {
+      lastFocusPoint = [lastFocusPoint[0] - dx, lastFocusPoint[1] - dy];
+    }
+    if (dx === 0 && dy === 0) return;
+    panX += dx * zoom;
+    panY += dy * zoom;
+    applyTransform({ animate: opts?.animate });
+  }
+
+  function recenter(opts?: { animate?: boolean }) {
+    const target = lastFocusPoint ?? lastOrigin;
+    if (!target) return;
+    fitToViewport({ animate: opts?.animate, origin: lastOrigin, focus: target });
+  }
+
+  function setNotice(message: string | null, dismissLabel = 'Dismiss') {
+    if (!notice) return;
+    if (!message || notice.isDismissed()) {
+      notice.hide();
+      return;
+    }
+    notice.show(message, dismissLabel);
+  }
+
+  function showEmpty(message: string) {
+    hasChart = false;
+    svgEl?.replaceChildren();
+    emptyState?.show(message);
+  }
+
+  function hideEmpty() {
+    hasChart = true;
+    emptyState?.hide();
+  }
+
+  function destroy() {
+    resizeObserver?.disconnect();
+    resizeObserver = null;
+    window.removeEventListener('pointermove', onPointerMove);
+    window.removeEventListener('pointerup', endDrag);
+    window.removeEventListener('pointercancel', endDrag);
+    viewportEl?.removeEventListener('click', onCaptureClick, true);
+    hostContainer?.replaceChildren();
+    hostContainer = null;
+    viewportEl = null;
+    svgEl = null;
+    toolbar = null;
+    pill = null;
+    notice = null;
+    emptyState = null;
+    dragging = false;
+    hasDraggedPastThreshold = false;
+    suppressNextClick = false;
+  }
+
+  return {
+    ensureMounted,
+    setTheme,
+    getSvg: () => svgEl,
+    getViewport: () => viewportEl,
+    setChartSize: (size) => {
+      chartSize = size;
+    },
+    getChartSize: () => chartSize,
+    resetZoomFlag: () => {
+      hasUserZoomed = false;
+    },
+    fitToViewport,
+    compensateOriginShift,
+    recenter,
+    setNotice,
+    showEmpty,
+    hideEmpty,
+    setAriaLabel: (label) => {
+      svgEl?.setAttribute('aria-label', label);
+    },
+    setToolbarLabels: (labels) => {
+      toolbar?.setLabels(labels);
+    },
+    setSelectionPill: (state) => {
+      pill?.update(state);
+    },
+    destroy,
   };
 }

@@ -1,5 +1,11 @@
 # @oaksjs/plugin
 
+## 0.1.5
+
+### Patch Changes
+
+- Add shared `createSvgViewport`, `isPartialSubgraph`, and `mergeSettings` helpers to `@oaksjs/plugin/helpers`, and include dark-mode pill hover and narrow-pane stacking in `OAKS_THEME_CSS`.
+
 ## 0.1.4
 
 ### Patch Changes

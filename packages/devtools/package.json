@@ -1,6 +1,6 @@
 {
   "name": "@oaksjs/devtools",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "OAKS v1 plugin developer toolkit: single-file bundler (oaks pack), manifest validator, local Dev Shell with live MessagePort inspector, and mock/lazy data sources",
   "type": "module",
   "license": "Apache-2.0",
@@ -54,6 +54,10 @@
     "./mock-datasources": {
       "types": "./dist/mock-datasources.d.ts",
       "default": "./dist/mock-datasources.js"
+    },
+    "./test-harness": {
+      "types": "./dist/test-harness.d.ts",
+      "default": "./dist/test-harness.js"
     }
   },
   "files": [

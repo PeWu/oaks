@@ -12,6 +12,8 @@ import {
   formatYear,
   indexSimpleData,
   isCancelledError,
+  isPartialSubgraph,
+  mergeSettings,
   mergeSimpleData,
 } from './helpers.js';
 import type { SimpleData } from './types.js';
@@ -166,5 +168,30 @@ describe('@oaksjs/plugin/helpers', () => {
     expect(OAKS_THEME_CSS).toContain('color-scheme: dark');
     expect(OAKS_THEME_CSS).toContain('.oaks-toolbar');
     expect(OAKS_THEME_CSS).toContain('.oaks-selection-pill');
+    expect(OAKS_THEME_CSS).toContain('[data-theme="dark"] .oaks-pill-btn:hover');
+    expect(OAKS_THEME_CSS).toContain('@media (max-width: 420px)');
+  });
+
+  it('merges incoming settings onto defaults so omitted keys reset cleanly', () => {
+    const defaults = { generations: 4, showDates: true, theme: 'auto' };
+    expect(mergeSettings(defaults, { showDates: false })).toEqual({
+      generations: 4,
+      showDates: false,
+      theme: 'auto',
+    });
+    expect(mergeSettings(defaults, {})).toEqual(defaults);
+    expect(mergeSettings(defaults, undefined)).toEqual(defaults);
+  });
+
+  it('detects partial subgraphs without false positives on eager local sources', () => {
+    expect(isPartialSubgraph({ complete: false }, { isEager: true })).toBe(false);
+    expect(
+      isPartialSubgraph({ complete: false, scope: { truncated: false } }, { isEager: true }),
+    ).toBe(false);
+    expect(
+      isPartialSubgraph({ complete: false, scope: { truncated: true } }, { isEager: true }),
+    ).toBe(true);
+    expect(isPartialSubgraph({ complete: false }, { isEager: false })).toBe(true);
+    expect(isPartialSubgraph({ complete: true }, { isEager: false })).toBe(false);
   });
 });
