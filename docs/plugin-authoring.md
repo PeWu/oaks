@@ -402,29 +402,39 @@ To avoid repeating boilerplate across plugins while keeping core `@oaksjs/plugin
 
 Follow these conventions so your plugin feels native alongside other OAKS visualizations inside multi-pane shells like Topola Studio:
 
-1. **Selection vs. Re-rooting**
-   - **Single click** on a person calls `ctx.selectPerson(id)` and visually highlights that person — including when `onSelectedPersonChange` arrives from another pane.
-   - **Double-click** (and `Enter` when keyboard-focused) calls `ctx.setRootPerson(id)`.
-   - Whenever `selectedPersonId && selectedPersonId !== rootPersonId`, show an explicit **"Show chart for this person"** / **"Set as root"** action (bottom-left selection pill on pan/zoom canvases, or inline header action on document views) so touch and single-click users never have to guess double-click.
-2. **Theme & Surface Discipline**
-   - Always handle `init.theme` and `onThemeChange` (call `applyOaksTheme(theme)` from `@oaksjs/plugin/helpers`, or set `document.documentElement.dataset.theme` and `color-scheme` and consume the `--oaks-*` CSS custom properties injected by the shell).
-   - Never hardcode light-only backgrounds or text colors — dark mode panes must match the host shell.
+1. **Archetype Interaction Contract (Selection vs. Re-rooting)**
+   - **Canvas & List plugins:**
+     - **Single click** on a person calls `ctx.selectPerson(id)` only and visually highlights that person — including when `onSelectedPersonChange` arrives from another pane. Never auto-reroot on first click, so users in multi-pane layouts can inspect a person in sibling panes without rearranging the chart.
+     - **Double-click** (`dblclick`, and `Enter` when keyboard-focused) calls `ctx.setRootPerson(id)`.
+     - Whenever `selectedPersonId && selectedPersonId !== rootPersonId`, show an explicit **"Show chart for this person"** action (`createSelectionPill` in the bottom-left on pan/zoom canvases, or an inline row button on list views) so touch and single-click users never have to guess double-click.
+   - **Detail / Document plugins** (e.g. biographical profile views):
+     - Display `selectedPersonId ?? rootPersonId`, let clicks on related people call `ctx.selectPerson(id)` to navigate the detail view, and show an inline header **"Show chart for this person"** button whenever the displayed person differs from `rootPersonId`.
+2. **Theme, Surface, & Selection Semantics**
+   - Always mount into `<div id="app"></div>` — never clear or replace `document.body`.
+   - Always handle `init.theme` and `onThemeChange` by calling `applyOaksTheme(theme)` from `@oaksjs/plugin/helpers` (or setting `document.documentElement.dataset.theme` and `document.documentElement.style.colorScheme` and consuming the `--oaks-*` CSS custom properties).
+   - Never hardcode light-only backgrounds or text colors — dark mode panes and native scrollbars must match the host shell.
+   - Use `--oaks-accent` (blue) for the **selected person** highlight across all plugins; use neutral contrast or a subtle badge if distinguishing the **root person**.
    - Keep `print-html` / SVG / PNG exports legible on light paper.
-3. **Settings Schema Ergonomics**
+3. **Settings Schema Ergonomics & Copy**
    - Put the **2–4 most impactful controls first** in `settingsSchema`; host shells promote the first few non-string fields into a quick bar above the canvas.
    - Use `type: 'number'` (with `min`, `max`, `step`) for numeric counts such as generation depth — not `select`.
-   - Keep option labels concise (≤ 2–3 words) so segmented controls stay compact.
-   - **Single source of truth:** Do not duplicate the same control in both an in-plugin toolbar and `settingsSchema`. Transient view state (filter text, sort order, collapsed branches) belongs in the plugin UI + `ctx.setPluginState()`; persistent visualization config belongs in `settingsSchema`.
-4. **Canvas Viewport Chrome (pan/zoom visualizations)**
-   - Place zoom/fit controls in the **bottom-right** (`−`, `⤢`, `+`) and the selection/re-root pill in the **bottom-left** (`14px` inset) using `createCanvasToolbar` / `createSelectionPill` or matching `--oaks-*` tokens.
+   - Use **Sentence case** for all section titles, setting labels, and buttons, and keep option labels concise (≤ 2–3 words) so segmented controls stay compact.
+   - Standardize shared action wording across plugins (`"Show chart for this person"` / `"Ustaw jako osobę główną"` for re-root; `"Fit"` / `"Dopasuj"`, `"Zoom in"`, `"Zoom out"`).
+   - **Single source of truth:** Do not duplicate the same control in both an in-plugin toolbar/header and `settingsSchema`. Transient view state (filter text, column sort order, collapsed branches) belongs in the plugin UI + `ctx.setPluginState()`; persistent visualization config belongs in `settingsSchema`.
+4. **Canvas Viewport Chrome & Reserved Corner Slots (pan/zoom visualizations)**
+   - **Bottom-right (`14px` inset):** Zoom/fit toolbar (`−`, `⤢`, `+`, plus an optional 4th icon button such as center-on-root) using `createCanvasToolbar` or matching `--oaks-*` tokens. Never place text-only zoom buttons in the top-right.
+   - **Bottom-left (`14px` inset):** Selection & re-root pill (`createSelectionPill`).
+   - **Top-left (`12px`/`14px` inset):** Dismissible status or partial-source notice (`createNoticeBanner`).
+   - **Top-right:** Leave clear to avoid colliding with pane header actions in multi-pane shells.
    - Anchor wheel zoom to the cursor and `+/-` button zoom to the viewport center.
    - Observe container resizes with `ResizeObserver` and auto-refit until the user manually pans or zooms.
 5. **Empty, Loading, & Partial-Source States**
    - Center empty and loading messages inside the pane (`createEmptyState`); distinguish "empty dataset" from "no filter matches".
-   - For bounded/lazy sources (`!complete` or `res.scope?.truncated`), show a single dismissible notice (`createNoticeBanner`) explaining how to load more data.
-6. **Localization & Accessibility**
+   - For bounded/lazy sources (`!complete` or `res.scope?.truncated`), show a single dismissible notice (`createNoticeBanner` or matching `--oaks-info-*` styling) explaining that only a subset is loaded.
+6. **Localization, Manifest Parity, & Accessibility**
    - Implement `onLocaleChange`, updating both in-DOM text and calling `ctx.setSettingsSchema(buildSchema(locale))`.
-   - Include `aria-label` and `title` on all icon-only buttons, visible `:focus-visible` outlines, and a localized fallback (e.g. `N.N.`) for unnamed individuals.
+   - Keep `manifest.json` `locales` in sync with runtime `i18n`: every locale supported by the plugin UI should have a matching `locales.<lang>` entry (`title` and `description`) in `manifest.json`.
+   - Include `type="button"`, `aria-label`, and `title` on all icon-only buttons, visible `:focus-visible` outlines (`2px solid var(--oaks-accent)`), and a localized fallback (e.g. `N.N.`) for unnamed individuals.
 
 ### 4.2 Bundling & Manifest Validation (`oaks pack` & `oaks validate`)
 
