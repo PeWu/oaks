@@ -6,6 +6,7 @@ import {
   blobUrlToDataUrl,
   createMediaCache,
   createRenderController,
+  createSvgViewport,
   escapeHtml,
   escapeXml,
   formatLifespan,
@@ -357,5 +358,126 @@ describe('@oaksjs/plugin/helpers', () => {
     });
     expect(invalid.valid).toBe(false);
     expect(invalid.errors.length).toBeGreaterThanOrEqual(5);
+  });
+
+  it('defers setPointerCapture until drag threshold is crossed so clicks are not retargeted', () => {
+    const captureSpy = vi.fn();
+    const createdElements: Array<Record<string, unknown>> = [];
+    const makeEl = (tag: string) => {
+      const listeners = new Map<string, Array<(e: unknown) => void>>();
+      const el: Record<string, unknown> = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        className: '',
+        tabIndex: 0,
+        textContent: '',
+        dataset: {},
+        style: {},
+        clientWidth: 800,
+        clientHeight: 600,
+        classList: {
+          add: vi.fn(),
+          remove: vi.fn(),
+          toggle: vi.fn(),
+        },
+        setAttribute: vi.fn(),
+        appendChild: vi.fn((c: unknown) => c),
+        append: vi.fn(),
+        replaceChildren: vi.fn(),
+        remove: vi.fn(),
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+        setPointerCapture: captureSpy,
+        hasPointerCapture: () => false,
+        releasePointerCapture: vi.fn(),
+        addEventListener: (type: string, fn: (e: unknown) => void) => {
+          const arr = listeners.get(type) ?? [];
+          arr.push(fn);
+          listeners.set(type, arr);
+        },
+        removeEventListener: vi.fn(),
+        dispatch: (type: string, event: unknown) => {
+          for (const fn of listeners.get(type) ?? []) fn(event);
+        },
+      };
+      createdElements.push(el);
+      return el;
+    };
+
+    const windowListeners = new Map<string, Array<(e: unknown) => void>>();
+    const prevDoc = (globalThis as Record<string, unknown>).document;
+    const prevWin = (globalThis as Record<string, unknown>).window;
+    const head = makeEl('head');
+    const docEl = makeEl('html');
+    (globalThis as Record<string, unknown>).document = {
+      head,
+      documentElement: docEl,
+      getElementById: () => null,
+      createElement: (tag: string) => makeEl(tag),
+      createElementNS: (_ns: string, tag: string) => makeEl(tag),
+    };
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        const arr = windowListeners.get(type) ?? [];
+        arr.push(fn);
+        windowListeners.set(type, arr);
+      },
+      removeEventListener: vi.fn(),
+    };
+    const dispatchWin = (type: string, event: unknown) => {
+      for (const fn of windowListeners.get(type) ?? []) fn(event);
+    };
+
+    try {
+      const container = makeEl('div') as unknown as HTMLElement;
+      const vp = createSvgViewport({
+        container,
+        svgId: 'test-svg',
+        styleId: 'test-style',
+        defaultToolbarLabels: { zoomOut: '-', zoomFit: 'Fit', zoomIn: '+' },
+        dragThresholdPx: 4,
+      });
+      vp.ensureMounted();
+
+      const viewportEl = createdElements.find((el) => el.className === 'oaks-svg-viewport')!;
+      const dispatchVp = viewportEl.dispatch as (type: string, event: unknown) => void;
+
+      // Simple click (pointerdown -> tiny move < threshold -> pointerup) must NOT capture pointer
+      dispatchVp('pointerdown', {
+        pointerId: 1,
+        button: 0,
+        pointerType: 'mouse',
+        clientX: 100,
+        clientY: 100,
+        target: viewportEl,
+      });
+      expect(captureSpy).not.toHaveBeenCalled();
+
+      dispatchWin('pointermove', { pointerId: 1, clientX: 101, clientY: 101 });
+      expect(captureSpy).not.toHaveBeenCalled();
+
+      dispatchWin('pointerup', { pointerId: 1, clientX: 101, clientY: 101 });
+      expect(captureSpy).not.toHaveBeenCalled();
+
+      // Actual drag (>= threshold) MUST capture pointer
+      dispatchVp('pointerdown', {
+        pointerId: 2,
+        button: 0,
+        pointerType: 'mouse',
+        clientX: 100,
+        clientY: 100,
+        target: viewportEl,
+      });
+      expect(captureSpy).not.toHaveBeenCalled();
+
+      dispatchWin('pointermove', { pointerId: 2, clientX: 112, clientY: 100 });
+      expect(captureSpy).toHaveBeenCalledWith(2);
+
+      dispatchWin('pointerup', { pointerId: 2, clientX: 112, clientY: 100 });
+      vp.destroy();
+    } finally {
+      (globalThis as Record<string, unknown>).document = prevDoc;
+      (globalThis as Record<string, unknown>).window = prevWin;
+    }
   });
 });

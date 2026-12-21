@@ -1,5 +1,12 @@
 # @oaksjs/plugin
 
+## 0.1.8
+
+### Patch Changes
+
+- Fix `createSvgViewport` pointer capture: defer `setPointerCapture` until the pointer crosses `dragThresholdPx` (or a two-finger pinch starts) so browser clicks and double-clicks on inner SVG elements are never retargeted to the viewport wrapper.
+- Add optional `previewImageDark`, `previewIcon`, and `previewIconDark` fields to `PluginManifest` and `validatePluginManifest`.
+
 ## 0.1.7
 
 ### Patch Changes

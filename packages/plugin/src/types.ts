@@ -73,6 +73,12 @@ export interface PluginManifest {
   homepageUrl?: string;
   repositoryUrl?: string;
   previewImage?: string;
+  /** Optional dark-theme variant of `previewImage` (2:1 card thumbnail). */
+  previewImageDark?: string;
+  /** Optional square (1:1) detail-crop thumbnail for compact/collapsed rails. */
+  previewIcon?: string;
+  /** Optional dark-theme variant of `previewIcon`. */
+  previewIconDark?: string;
   /** Optional Markdown-formatted README/about text (rendered safely without raw HTML). */
   readme?: string;
   /** Optional localized overrides for `title`, `description`, and `readme`, keyed by BCP-47 language tag (e.g. `"pl"`, `"pt-BR"`). */

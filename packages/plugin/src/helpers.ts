@@ -1931,6 +1931,11 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
       hasDraggedPastThreshold = true;
       hasUserZoomed = true;
       viewportEl?.classList.add('is-dragging');
+      try {
+        viewportEl?.setPointerCapture?.(e.pointerId);
+      } catch {
+        // ignore if pointer capture is unsupported in test environments
+      }
     }
     panX = e.clientX - startX;
     panY = e.clientY - startY;
@@ -2084,13 +2089,15 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       if (dragIgnoreSelector && (e.target as Element | null)?.closest(dragIgnoreSelector)) return;
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      try {
-        viewportEl?.setPointerCapture?.(e.pointerId);
-      } catch {
-        // ignore if pointer capture is unsupported in test environments
-      }
 
       if (activePointers.size >= 2) {
+        for (const pid of activePointers.keys()) {
+          try {
+            viewportEl?.setPointerCapture?.(pid);
+          } catch {
+            // ignore if pointer capture is unsupported in test environments
+          }
+        }
         dragging = false;
         activePointerId = null;
         hasDraggedPastThreshold = false;

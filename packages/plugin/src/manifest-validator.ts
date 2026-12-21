@@ -133,6 +133,9 @@ export function validatePluginManifest(
     'homepageUrl',
     'repositoryUrl',
     'previewImage',
+    'previewImageDark',
+    'previewIcon',
+    'previewIconDark',
     'readme',
     'locales',
     'screenshots',
@@ -211,9 +214,16 @@ export function validatePluginManifest(
       }
     }
   }
-  if (obj.previewImage !== undefined) {
-    if (typeof obj.previewImage !== 'string' || !isSafeImageRef(obj.previewImage)) {
-      errors.push('previewImage must be an https:// URL, relative path, or data:image/ URI');
+  for (const field of [
+    'previewImage',
+    'previewImageDark',
+    'previewIcon',
+    'previewIconDark',
+  ] as const) {
+    if (obj[field] !== undefined) {
+      if (typeof obj[field] !== 'string' || !isSafeImageRef(obj[field])) {
+        errors.push(`${field} must be an https:// URL, relative path, or data:image/ URI`);
+      }
     }
   }
   if (obj.readme !== undefined) {
