@@ -4,6 +4,7 @@ import type {
   GetPeopleParams,
   SourceInfo,
   SubgraphResponse,
+  SubgraphScope,
   WikiTreeData,
   WikiTreePerson,
 } from '@oaksjs/plugin/types';
@@ -394,6 +395,42 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
     return people;
   }
 
+  private detectRootProfileError(
+    targetKey: string,
+    rawPeople: RawWikiTreePerson[],
+    resultByKey?: Record<string, WikiTreeResultByKeyEntry>,
+  ): (Error & { code: WikiTreeErrorCode }) | null {
+    const targetLower = targetKey.toLowerCase();
+    const keyEntry = resultByKey
+      ? Object.entries(resultByKey).find(([k]) => k.toLowerCase() === targetLower)?.[1]
+      : undefined;
+    const isExplicitlyInvalid =
+      keyEntry?.Id === null ||
+      (typeof keyEntry?.status === 'string' && /invalid/i.test(keyEntry.status));
+    const hasPrivateStub = rawPeople.some(
+      (p) =>
+        p &&
+        (p.Privacy_IsPrivate === true ||
+          p.Privacy_IsAtLeastPublic === false ||
+          (typeof p.Id === 'number' && p.Id < 0) ||
+          !p.Name),
+    );
+    const existsButRedacted =
+      !isExplicitlyInvalid &&
+      ((typeof keyEntry?.Id === 'number' && keyEntry.Id > 0) || hasPrivateStub);
+
+    if (existsButRedacted) {
+      return createWikiTreeError(
+        `WikiTree profile "${targetKey}" is private and cannot be opened`,
+        'PRIVATE_PROFILE',
+      );
+    }
+    if (isExplicitlyInvalid) {
+      return createWikiTreeError(`WikiTree profile "${targetKey}" was not found`, 'NOT_FOUND');
+    }
+    return null;
+  }
+
   async getPeople(
     params: GetPeopleParams,
     options?: DataSourceQueryOptions,
@@ -402,9 +439,13 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
     const depth = Math.max(0, Math.floor(params.depth ?? 0));
     const collected = new Map<string, WikiTreePerson>();
 
-    let frontier = Array.from(new Set(params.ids));
+    const frontier = Array.from(new Set(params.ids));
     // Always fetch requested IDs
-    const initial = await this.fetchPeopleApi(
+    const {
+      people: initial,
+      rawPeople,
+      resultByKey,
+    } = await this.fetchPeopleApiRaw(
       frontier,
       depth > 0
         ? {
@@ -430,9 +471,17 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
       }
     }
 
+    if (collected.size === 0 && frontier.length === 1) {
+      const rootErr = this.detectRootProfileError(frontier[0]!, rawPeople, resultByKey);
+      if (rootErr) throw rootErr;
+    }
+
     if (depth === 0) {
       // Depth 0: return ONLY the requested IDs
-      return this.wrapData(Array.from(collected.values()), false);
+      return this.wrapData(Array.from(collected.values()), false, {
+        rootPersonId: params.ids[0],
+        truncated: false,
+      });
     }
 
     // Index known profiles by numeric Father/Mother ID because WikiTree `action=getPeople`
@@ -531,7 +580,10 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
       currentLayer = nextLayer;
     }
 
-    return this.wrapData(Array.from(result.values()), false);
+    return this.wrapData(Array.from(result.values()), false, {
+      rootPersonId: params.ids[0],
+      truncated: false,
+    });
   }
 
   /**
@@ -546,7 +598,11 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
   ): Promise<SubgraphResponse<WikiTreeData>> {
     if (options?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const gens = Math.max(0, Math.floor(params.generations));
-    const fetched = await this.fetchPeopleApi(
+    const {
+      people: fetched,
+      rawPeople,
+      resultByKey,
+    } = await this.fetchPeopleApiRaw(
       [params.personId],
       gens > 0 ? { ancestors: String(gens) } : {},
       options?.signal,
@@ -561,7 +617,13 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
 
     const root = byName.get(params.personId) ?? this.profileCache.get(params.personId);
     if (!root) {
-      return this.wrapData([], false);
+      const rootErr = this.detectRootProfileError(params.personId, rawPeople, resultByKey);
+      if (rootErr) throw rootErr;
+      return this.wrapData([], false, {
+        rootPersonId: params.personId,
+        ancestorGenerations: gens,
+        truncated: false,
+      });
     }
 
     // BFS strictly bounded by `gens` so we match exact generation semantics regardless of API extras
@@ -586,7 +648,18 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
       frontier = next;
     }
 
-    return this.wrapData(Array.from(included.values()), false);
+    const truncated = frontier.some(
+      (person) =>
+        Boolean(person.Father && person.Father > 0) ||
+        Boolean(person.Mother && person.Mother > 0) ||
+        normalizeCollection(person.Parents).some((par) => par.Name && !included.has(par.Name)),
+    );
+
+    return this.wrapData(Array.from(included.values()), false, {
+      rootPersonId: params.personId,
+      ancestorGenerations: gens,
+      truncated,
+    });
   }
 
   /**
@@ -601,7 +674,11 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
   ): Promise<SubgraphResponse<WikiTreeData>> {
     if (options?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const gens = Math.max(0, Math.floor(params.generations));
-    const fetched = await this.fetchPeopleApi(
+    const {
+      people: fetched,
+      rawPeople,
+      resultByKey,
+    } = await this.fetchPeopleApiRaw(
       [params.personId],
       gens > 0 ? { descendants: String(gens), nuclear: '1' } : {},
       options?.signal,
@@ -625,7 +702,13 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
 
     const root = byName.get(params.personId) ?? this.profileCache.get(params.personId);
     if (!root) {
-      return this.wrapData([], false);
+      const rootErr = this.detectRootProfileError(params.personId, rawPeople, resultByKey);
+      if (rootErr) throw rootErr;
+      return this.wrapData([], false, {
+        rootPersonId: params.personId,
+        descendantGenerations: gens,
+        truncated: false,
+      });
     }
 
     const included = new Map<string, WikiTreePerson>();
@@ -656,7 +739,19 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
       frontier = next;
     }
 
-    return this.wrapData(Array.from(included.values()), false);
+    const truncated = frontier.some((person) => {
+      const children: WikiTreePerson[] = [
+        ...normalizeCollection(person.Children),
+        ...(person.Id ? (byParentNumId.get(person.Id) ?? []) : []),
+      ];
+      return children.some((ch) => ch.Name && !included.has(ch.Name));
+    });
+
+    return this.wrapData(Array.from(included.values()), false, {
+      rootPersonId: params.personId,
+      descendantGenerations: gens,
+      truncated,
+    });
   }
 
   /**
@@ -828,7 +923,11 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
     return idx;
   }
 
-  private wrapData(people: WikiTreePerson[], complete: boolean): SubgraphResponse<WikiTreeData> {
+  private wrapData(
+    people: WikiTreePerson[],
+    complete: boolean,
+    scope?: SubgraphScope,
+  ): SubgraphResponse<WikiTreeData> {
     return {
       format: 'wikitree',
       data: {
@@ -836,6 +935,7 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
         mediaIndex: this.buildMediaIndex(people),
       },
       complete,
+      ...(scope ? { scope } : {}),
     };
   }
 }

@@ -13,6 +13,7 @@ import {
 } from './client.js';
 import type {
   DataFormat,
+  SettingsSchema,
   SettingsValues,
   Sex,
   SimpleData,
@@ -93,10 +94,12 @@ export function injectStyle(css: string, id?: string): HTMLStyleElement {
 export interface FormatDateOptions {
   /** BCP-47 locale tag, e.g. `'en'`, `'pl'`, `'de'`, `'fr'`. Defaults to `'en'`. */
   locale?: string;
-  /** Month style when month is present. Defaults to `'short'`. */
+  /** Month style when month is present. Defaults to `'short'` (or `'numeric'` when `compact` is `true`). */
   monthStyle?: 'numeric' | 'short' | 'long';
   /** Include qualifier prefixes (`c.`, `bef.`, `aft.`, etc.). Defaults to `true`. */
   includeQualifier?: boolean;
+  /** Render a narrow-pane-friendly compact date (numeric month/day and short qualifier symbols). Defaults to `false`. */
+  compact?: boolean;
 }
 
 interface QualifierLabels {
@@ -168,9 +171,30 @@ const QUALIFIER_LABELS: Record<string, QualifierLabels> = {
   },
 };
 
-function getQualifierLabels(locale: string): QualifierLabels {
+const COMPACT_QUALIFIER_LABELS: QualifierLabels = {
+  about: '~',
+  before: '<',
+  after: '>',
+  calculated: '~',
+  estimated: '~',
+  betweenPrefix: '',
+  betweenJoin: '–',
+  fromPrefix: '',
+  fromJoin: '–',
+  born: '*',
+  died: '†',
+};
+
+function getQualifierLabels(locale: string, compact = false): QualifierLabels {
+  if (compact) return COMPACT_QUALIFIER_LABELS;
   const base = locale.toLowerCase().split(/[-_]/)[0] ?? 'en';
   return QUALIFIER_LABELS[base] ?? QUALIFIER_LABELS.en!;
+}
+
+function daysInCalendarMonth(year: number | undefined, month: number): number {
+  const probe = new Date(0);
+  probe.setUTCFullYear(year ?? 2000, month, 0);
+  return probe.getUTCDate();
 }
 
 function formatDateParts(
@@ -185,10 +209,10 @@ function formatDateParts(
     return String(year);
   }
 
-  const validDay =
-    day !== undefined && Number.isInteger(day) && day >= 1 && day <= 31 ? day : undefined;
-
   if (month !== undefined && Number.isInteger(month) && month >= 1 && month <= 12) {
+    const maxDay = daysInCalendarMonth(year, month);
+    const validDay =
+      day !== undefined && Number.isInteger(day) && day >= 1 && day <= maxDay ? day : undefined;
     if (monthStyle === 'numeric') {
       const mm = String(month).padStart(2, '0');
       const dd = validDay !== undefined ? String(validDay).padStart(2, '0') : '';
@@ -252,7 +276,8 @@ function applyQualifier(
 export function formatSimpleDate(date?: SimpleDate, options: FormatDateOptions = {}): string {
   if (!date) return '';
   const locale = options.locale ?? 'en';
-  const monthStyle = options.monthStyle ?? 'short';
+  const compact = Boolean(options.compact);
+  const monthStyle = options.monthStyle ?? (compact ? 'numeric' : 'short');
   const includeQualifier = options.includeQualifier ?? true;
 
   const startText = formatDateParts(date, locale, monthStyle);
@@ -264,7 +289,7 @@ export function formatSimpleDate(date?: SimpleDate, options: FormatDateOptions =
   if (!includeQualifier) {
     return endText ? `${startText}–${endText}` : startText;
   }
-  return applyQualifier(startText, date.qualifier, endText, getQualifierLabels(locale));
+  return applyQualifier(startText, date.qualifier, endText, getQualifierLabels(locale, compact));
 }
 
 /**
@@ -808,12 +833,95 @@ export interface SerializeSvgOptions {
   inlineBlobImages?: boolean;
   /** Optional CSS string embedded inside `<svg><style>...</style></svg>` for standalone exports. */
   css?: string;
+  /** Resolve `--oaks-*` CSS custom properties into the embedded `<style>` for standalone exports. */
+  resolveCssVariables?: boolean;
+  /** Theme used when resolving `--oaks-*` CSS custom properties (defaults to active document theme or `'light'`). */
+  theme?: ThemeMode;
   /** Optional CSS selectors of interactive chrome elements to strip from the exported clone. */
   stripSelectors?: string[];
   /** Explicit pixel width to stamp on the cloned `<svg>`. */
   width?: number;
   /** Explicit pixel height to stamp on the cloned `<svg>`. */
   height?: number;
+}
+
+const OAKS_LIGHT_TOKENS: Readonly<Record<string, string>> = {
+  '--oaks-bg': '#ffffff',
+  '--oaks-canvas': '#f8fafc',
+  '--oaks-surface': 'rgba(255, 255, 255, 0.94)',
+  '--oaks-surface-solid': '#f8fafc',
+  '--oaks-surface-hover': '#f1f5f9',
+  '--oaks-text': '#0f172a',
+  '--oaks-text-secondary': '#334155',
+  '--oaks-text-muted': '#475569',
+  '--oaks-border': '#e2e8f0',
+  '--oaks-border-strong': '#cbd5e1',
+  '--oaks-accent': '#2563eb',
+  '--oaks-accent-soft': 'rgba(37, 99, 235, 0.14)',
+  '--oaks-accent-text': '#1d4ed8',
+  '--oaks-shadow': '0 2px 12px rgba(15, 23, 42, 0.1)',
+  '--oaks-warn-bg': '#fffbeb',
+  '--oaks-warn-border': '#f59e0b',
+  '--oaks-warn-text': '#92400e',
+  '--oaks-error-bg': '#fef2f2',
+  '--oaks-error-border': '#fca5a5',
+  '--oaks-error-text': '#991b1b',
+  '--oaks-info-bg': '#eff6ff',
+  '--oaks-info-border': '#bfdbfe',
+  '--oaks-info-text': '#1e40af',
+  '--oaks-radius': '8px',
+};
+
+const OAKS_DARK_TOKENS: Readonly<Record<string, string>> = {
+  '--oaks-bg': '#0f172a',
+  '--oaks-canvas': '#0f172a',
+  '--oaks-surface': 'rgba(30, 41, 59, 0.94)',
+  '--oaks-surface-solid': '#1e293b',
+  '--oaks-surface-hover': '#334155',
+  '--oaks-text': '#f1f5f9',
+  '--oaks-text-secondary': '#cbd5e1',
+  '--oaks-text-muted': '#94a3b8',
+  '--oaks-border': '#334155',
+  '--oaks-border-strong': '#475569',
+  '--oaks-accent': '#60a5fa',
+  '--oaks-accent-soft': 'rgba(96, 165, 250, 0.2)',
+  '--oaks-accent-text': '#93c5fd',
+  '--oaks-shadow': '0 2px 14px rgba(0, 0, 0, 0.45)',
+  '--oaks-warn-bg': '#292014',
+  '--oaks-warn-border': '#d97706',
+  '--oaks-warn-text': '#fcd34d',
+  '--oaks-error-bg': '#450a0a',
+  '--oaks-error-border': '#dc2626',
+  '--oaks-error-text': '#fecaca',
+  '--oaks-info-bg': '#172554',
+  '--oaks-info-border': '#1d4ed8',
+  '--oaks-info-text': '#bfdbfe',
+  '--oaks-radius': '8px',
+};
+
+/**
+ * Produces a standalone CSS block defining all `--oaks-*` custom properties
+ * for the requested (or active document) theme so exported SVGs/PNGs resolve
+ * theme variables outside the iframe.
+ */
+export function resolveOaksCssVariables(theme?: ThemeMode): string {
+  const activeDocTheme: ThemeMode =
+    typeof document !== 'undefined' && document.documentElement?.dataset?.theme === 'dark'
+      ? 'dark'
+      : 'light';
+  const mode: ThemeMode = theme ?? activeDocTheme;
+  const fallback = mode === 'dark' ? OAKS_DARK_TOKENS : OAKS_LIGHT_TOKENS;
+  const computed =
+    !theme && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+      ? window.getComputedStyle(document.documentElement)
+      : null;
+
+  const decls: string[] = [];
+  for (const [key, fallbackVal] of Object.entries(fallback)) {
+    const liveVal = computed?.getPropertyValue(key).trim();
+    decls.push(`${key}: ${liveVal || fallbackVal};`);
+  }
+  return `:root, svg {\n  ${decls.join('\n  ')}\n}`;
 }
 
 /** Serializes an `SVGSVGElement` into a standalone XML string with namespaces. */
@@ -830,9 +938,16 @@ export async function serializeSvg(
     clone.querySelectorAll(selector).forEach((el) => el.remove());
   }
 
+  const cssParts: string[] = [];
+  if (options.resolveCssVariables) {
+    cssParts.push(resolveOaksCssVariables(options.theme));
+  }
   if (options.css) {
+    cssParts.push(options.css);
+  }
+  if (cssParts.length > 0) {
     const styleEl = document.createElementNS('http://www.w3.org/2000/svg', 'style');
-    styleEl.textContent = options.css;
+    styleEl.textContent = cssParts.join('\n');
     clone.insertBefore(styleEl, clone.firstChild);
   }
 
@@ -868,6 +983,10 @@ export interface SvgToCanvasOptions {
   inlineBlobImages?: boolean;
   /** Optional CSS string embedded into the SVG before rasterizing. */
   css?: string;
+  /** Resolve `--oaks-*` CSS custom properties before rasterizing. Defaults to `true`. */
+  resolveCssVariables?: boolean;
+  /** Theme used when resolving `--oaks-*` CSS custom properties. */
+  theme?: ThemeMode;
   /** Optional CSS selectors of interactive chrome elements to strip before rasterizing. */
   stripSelectors?: string[];
 }
@@ -941,6 +1060,8 @@ export async function svgToCanvas(
   const svgText = await serializeSvg(svgElement, {
     inlineBlobImages: options.inlineBlobImages ?? true,
     css: options.css,
+    resolveCssVariables: options.resolveCssVariables ?? true,
+    theme: options.theme,
     stripSelectors: options.stripSelectors,
     width,
     height,
@@ -993,6 +1114,40 @@ export async function svgToPngArrayBuffer(
   return pngBlob.arrayBuffer();
 }
 
+/** Options for `wrapPrintHtml`. */
+export interface WrapPrintHtmlOptions {
+  title: string;
+  locale?: string;
+  orientation?: 'portrait' | 'landscape';
+  /** Optional CSS rules appended to the print document `<style>` block. */
+  css?: string;
+}
+
+/**
+ * Wraps arbitrary body HTML in a clean, light-paper printable HTML document
+ * suitable for returning from `onExport('print-html')`.
+ */
+export function wrapPrintHtml(bodyHtml: string, options: WrapPrintHtmlOptions): string {
+  const langAttr = options.locale ? ` lang="${escapeHtml(options.locale)}"` : '';
+  const orientation = options.orientation === 'landscape' ? 'landscape' : 'portrait';
+  const title = escapeHtml(options.title);
+  const extraCss = options.css ? `\n${options.css}` : '';
+  return `<!DOCTYPE html>
+<html${langAttr}>
+<head>
+<meta charset="utf-8">
+<title>${title}</title>
+<style>
+@page { size: ${orientation}; margin: 12mm; }
+html, body { margin: 0; padding: 0; background: #ffffff; color: #0f172a; font-family: system-ui, -apple-system, sans-serif; }${extraCss}
+</style>
+</head>
+<body>
+${bodyHtml}
+</body>
+</html>`;
+}
+
 /** Options for `wrapSvgPrintHtml`. */
 export interface WrapSvgPrintHtmlOptions {
   title: string;
@@ -1005,25 +1160,13 @@ export interface WrapSvgPrintHtmlOptions {
  * suitable for returning from `onExport('print-html')`.
  */
 export function wrapSvgPrintHtml(svgText: string, options: WrapSvgPrintHtmlOptions): string {
-  const langAttr = options.locale ? ` lang="${escapeHtml(options.locale)}"` : '';
-  const orientation = options.orientation === 'portrait' ? 'portrait' : 'landscape';
-  const title = escapeHtml(options.title);
-  return `<!DOCTYPE html>
-<html${langAttr}>
-<head>
-<meta charset="utf-8">
-<title>${title}</title>
-<style>
-@page { size: ${orientation}; margin: 12mm; }
-html, body { margin: 0; padding: 0; background: #ffffff; color: #0f172a; font-family: system-ui, -apple-system, sans-serif; }
-body { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; padding: 12px; box-sizing: border-box; }
-svg { max-width: 100%; max-height: 100%; height: auto; display: block; }
-</style>
-</head>
-<body>
-${svgText}
-</body>
-</html>`;
+  return wrapPrintHtml(svgText, {
+    title: options.title,
+    locale: options.locale,
+    orientation: options.orientation === 'portrait' ? 'portrait' : 'landscape',
+    css: `body { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; padding: 12px; box-sizing: border-box; }
+svg { max-width: 100%; max-height: 100%; height: auto; display: block; }`,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1043,7 +1186,8 @@ export const OAKS_THEME_CSS = `:root {
   --oaks-surface-solid: #f8fafc;
   --oaks-surface-hover: #f1f5f9;
   --oaks-text: #0f172a;
-  --oaks-text-muted: #64748b;
+  --oaks-text-secondary: #334155;
+  --oaks-text-muted: #475569;
   --oaks-border: #e2e8f0;
   --oaks-border-strong: #cbd5e1;
   --oaks-accent: #2563eb;
@@ -1053,6 +1197,9 @@ export const OAKS_THEME_CSS = `:root {
   --oaks-warn-bg: #fffbeb;
   --oaks-warn-border: #f59e0b;
   --oaks-warn-text: #92400e;
+  --oaks-error-bg: #fef2f2;
+  --oaks-error-border: #fca5a5;
+  --oaks-error-text: #991b1b;
   --oaks-info-bg: #eff6ff;
   --oaks-info-border: #bfdbfe;
   --oaks-info-text: #1e40af;
@@ -1066,6 +1213,7 @@ export const OAKS_THEME_CSS = `:root {
   --oaks-surface-solid: #1e293b;
   --oaks-surface-hover: #334155;
   --oaks-text: #f1f5f9;
+  --oaks-text-secondary: #cbd5e1;
   --oaks-text-muted: #94a3b8;
   --oaks-border: #334155;
   --oaks-border-strong: #475569;
@@ -1076,6 +1224,9 @@ export const OAKS_THEME_CSS = `:root {
   --oaks-warn-bg: #292014;
   --oaks-warn-border: #d97706;
   --oaks-warn-text: #fcd34d;
+  --oaks-error-bg: #450a0a;
+  --oaks-error-border: #dc2626;
+  --oaks-error-text: #fecaca;
   --oaks-info-bg: #172554;
   --oaks-info-border: #1d4ed8;
   --oaks-info-text: #bfdbfe;
@@ -1111,6 +1262,12 @@ export const OAKS_THEME_CSS = `:root {
 }
 .oaks-toolbar-btn:hover {
   background: var(--oaks-surface-hover);
+}
+@media (pointer: coarse) {
+  .oaks-toolbar-btn {
+    min-width: 44px;
+    height: 44px;
+  }
 }
 .oaks-toolbar-btn:focus-visible,
 .oaks-pill-btn:focus-visible,
@@ -1153,7 +1310,8 @@ export const OAKS_THEME_CSS = `:root {
   color: var(--oaks-text-muted);
 }
 .oaks-pill-btn {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  max-width: 100%;
   padding: 4px 9px;
   border-radius: 6px;
   border: 1px solid var(--oaks-accent);
@@ -1170,12 +1328,16 @@ export const OAKS_THEME_CSS = `:root {
 [data-theme="dark"] .oaks-pill-btn:hover {
   color: #0f172a;
 }
-@media (max-width: 420px) {
+@media (max-width: 480px) {
   .oaks-selection-pill {
     bottom: 60px;
     max-width: calc(100% - 28px);
     flex-wrap: wrap;
     overflow: hidden;
+  }
+  .oaks-pill-btn {
+    white-space: normal;
+    text-align: center;
   }
 }
 .oaks-notice {
@@ -1195,6 +1357,17 @@ export const OAKS_THEME_CSS = `:root {
   font-size: 12px;
   line-height: 1.35;
   box-shadow: var(--oaks-shadow);
+  user-select: text;
+}
+.oaks-notice.oaks-notice-warn {
+  background: var(--oaks-warn-bg);
+  border-color: var(--oaks-warn-border);
+  color: var(--oaks-warn-text);
+}
+.oaks-notice.oaks-notice-error {
+  background: var(--oaks-error-bg);
+  border-color: var(--oaks-error-border);
+  color: var(--oaks-error-text);
 }
 .oaks-notice.oaks-notice-inline {
   position: static;
@@ -1231,6 +1404,7 @@ export const OAKS_THEME_CSS = `:root {
   font-size: 14px;
   color: var(--oaks-text-muted);
   pointer-events: none;
+  user-select: text;
 }
 `;
 
@@ -1250,6 +1424,7 @@ export interface CanvasToolbarLabels {
   zoomFit: string;
   zoomIn: string;
   center?: string;
+  toolbar?: string;
 }
 
 export interface CanvasToolbarOptions {
@@ -1261,6 +1436,8 @@ export interface CanvasToolbarOptions {
   onCenter?: () => void;
   /** Fallback accessible label/title for the optional `⌖` button when `labels.center` is omitted. */
   centerLabel?: string;
+  /** Accessible `aria-label` for the toolbar container. Defaults to `labels.toolbar ?? 'Canvas controls'`. */
+  ariaLabel?: string;
 }
 
 export interface CanvasToolbarHandle {
@@ -1272,6 +1449,7 @@ export interface CanvasToolbarHandle {
 export function createCanvasToolbar(options: CanvasToolbarOptions): CanvasToolbarHandle {
   const el = document.createElement('div');
   el.className = 'oaks-toolbar';
+  el.setAttribute('role', 'toolbar');
 
   const outBtn = document.createElement('button');
   outBtn.type = 'button';
@@ -1301,6 +1479,7 @@ export function createCanvasToolbar(options: CanvasToolbarOptions): CanvasToolba
   }
 
   const setLabels = (labels: CanvasToolbarLabels) => {
+    el.setAttribute('aria-label', labels.toolbar ?? options.ariaLabel ?? 'Canvas controls');
     outBtn.title = labels.zoomOut;
     outBtn.setAttribute('aria-label', labels.zoomOut);
     fitBtn.title = labels.zoomFit;
@@ -1341,34 +1520,55 @@ export function createSelectionPill(): SelectionPillHandle {
   el.className = 'oaks-selection-pill';
   el.hidden = true;
 
+  const labelEl = document.createElement('span');
+  labelEl.className = 'oaks-pill-label';
+
+  const metaEl = document.createElement('span');
+  metaEl.className = 'oaks-pill-meta';
+
+  const btnEl = document.createElement('button');
+  btnEl.type = 'button';
+  btnEl.className = 'oaks-pill-btn';
+
+  let currentOnAction: (() => void) | null = null;
+  btnEl.addEventListener('click', () => {
+    currentOnAction?.();
+  });
+
   return {
     element: el,
     update(state) {
       if (!state) {
+        currentOnAction = null;
         el.hidden = true;
-        el.replaceChildren();
         return;
       }
-      el.replaceChildren();
-      const labelEl = document.createElement('span');
-      labelEl.className = 'oaks-pill-label';
+
       labelEl.textContent = state.label;
-      el.append(labelEl);
+      if (labelEl.parentNode !== el) {
+        el.insertBefore(labelEl, el.firstChild);
+      }
 
       if (state.meta) {
-        const metaEl = document.createElement('span');
-        metaEl.className = 'oaks-pill-meta';
         metaEl.textContent = state.meta;
-        el.append(metaEl);
+        if (metaEl.parentNode !== el) {
+          el.insertBefore(metaEl, labelEl.nextSibling);
+        }
+      } else if (metaEl.parentNode === el) {
+        metaEl.remove();
       }
 
       if (state.actionLabel && state.onAction) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'oaks-pill-btn';
-        btn.textContent = state.actionLabel;
-        btn.addEventListener('click', state.onAction);
-        el.append(btn);
+        currentOnAction = state.onAction;
+        btnEl.textContent = state.actionLabel;
+        if (btnEl.parentNode !== el) {
+          el.append(btnEl);
+        }
+      } else {
+        currentOnAction = null;
+        if (btnEl.parentNode === el) {
+          btnEl.remove();
+        }
       }
 
       el.hidden = false;
@@ -1376,14 +1576,22 @@ export function createSelectionPill(): SelectionPillHandle {
   };
 }
 
+export type NoticeTone = 'info' | 'warn' | 'error';
+
 export interface NoticeBannerOptions {
   /** Layout variant: `'overlay'` (default top-left floating pill) or `'inline'` (normal document flow). */
   variant?: 'overlay' | 'inline';
+  /** Visual and ARIA severity tone. Defaults to `'info'`. */
+  tone?: NoticeTone;
+}
+
+export interface NoticeBannerShowOptions {
+  tone?: NoticeTone;
 }
 
 export interface NoticeBannerHandle {
   element: HTMLDivElement;
-  show(message: string, dismissLabel: string): void;
+  show(message: string, dismissLabel: string, options?: NoticeBannerShowOptions): void;
   hide(): void;
   isDismissed(): boolean;
   resetDismissed(): void;
@@ -1392,32 +1600,47 @@ export interface NoticeBannerHandle {
 /** Creates a consistent dismissible status/partial-dataset banner (`'overlay'` or `'inline'`). */
 export function createNoticeBanner(options?: NoticeBannerOptions): NoticeBannerHandle {
   const el = document.createElement('div');
-  el.className = options?.variant === 'inline' ? 'oaks-notice oaks-notice-inline' : 'oaks-notice';
-  el.setAttribute('role', 'status');
+  const baseClass =
+    options?.variant === 'inline' ? 'oaks-notice oaks-notice-inline' : 'oaks-notice';
+  const defaultTone: NoticeTone = options?.tone ?? 'info';
   el.hidden = true;
   let dismissed = false;
 
+  const textEl = document.createElement('span');
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'oaks-notice-close';
+  closeBtn.textContent = '×';
+  closeBtn.addEventListener('click', () => {
+    dismissed = true;
+    el.hidden = true;
+  });
+  el.append(textEl, closeBtn);
+
+  const applyTone = (tone: NoticeTone) => {
+    el.className =
+      tone === 'error'
+        ? `${baseClass} oaks-notice-error`
+        : tone === 'warn'
+          ? `${baseClass} oaks-notice-warn`
+          : baseClass;
+    el.setAttribute('role', tone === 'error' ? 'alert' : 'status');
+  };
+
+  applyTone(defaultTone);
+
   return {
     element: el,
-    show(message, dismissLabel) {
+    show(message, dismissLabel, showOpts) {
+      const tone = showOpts?.tone ?? defaultTone;
+      applyTone(tone);
       if (dismissed) {
         el.hidden = true;
         return;
       }
-      el.replaceChildren();
-      const textEl = document.createElement('span');
       textEl.textContent = message;
-      const closeBtn = document.createElement('button');
-      closeBtn.type = 'button';
-      closeBtn.className = 'oaks-notice-close';
-      closeBtn.textContent = '×';
       closeBtn.title = dismissLabel;
       closeBtn.setAttribute('aria-label', dismissLabel);
-      closeBtn.addEventListener('click', () => {
-        dismissed = true;
-        el.hidden = true;
-      });
-      el.append(textEl, closeBtn);
       el.hidden = false;
     },
     hide() {
@@ -1470,7 +1693,15 @@ export function mergeSettings<T extends SettingsValues>(
   defaults: T,
   incoming?: SettingsValues | null,
 ): T {
-  return { ...defaults, ...(incoming ?? {}) } as T;
+  const result: Record<string, boolean | number | string> = { ...defaults };
+  if (incoming) {
+    for (const [key, value] of Object.entries(incoming)) {
+      if (value !== undefined) {
+        result[key] = value;
+      }
+    }
+  }
+  return result as T;
 }
 
 /**
@@ -1485,6 +1716,7 @@ export function isPartialSubgraph(
   sourceInfo?: Pick<SourceInfo, 'isEager'> | null,
 ): boolean {
   if (res.scope?.truncated === true) return true;
+  if (res.scope?.truncated === false) return false;
   if (sourceInfo && sourceInfo.isEager === false && res.complete === false) return true;
   return false;
 }
@@ -1530,6 +1762,8 @@ export interface SvgViewportOptions {
    * cards still work smoothly even when panning can start over cards. Defaults to `3`.
    */
   dragThresholdPx?: number;
+  /** Optional 4th toolbar button (`⌖`) to recenter on the root/focused person. */
+  onCenter?: () => void;
   /** Optional mount target override (useful in unit tests); defaults to `document.getElementById('app')`. */
   container?: HTMLElement | null;
 }
@@ -1554,7 +1788,8 @@ export interface SvgViewportHandle {
     options?: { animate?: boolean; focus?: [number, number] },
   ): void;
   recenter(options?: { animate?: boolean }): void;
-  setNotice(message: string | null, dismissLabel?: string): void;
+  setNotice(message: string | null, dismissLabel?: string, options?: NoticeBannerShowOptions): void;
+  resetNoticeDismissed(): void;
   showEmpty(message: string): void;
   hideEmpty(): void;
   setAriaLabel(label: string): void;
@@ -1563,7 +1798,8 @@ export interface SvgViewportHandle {
   destroy(): void;
 }
 
-const SVG_VIEWPORT_BASE_CSS = `#app {
+const SVG_VIEWPORT_BASE_CSS = `#app,
+.oaks-viewport-host {
   position: relative;
   width: 100%;
   height: 100%;
@@ -1578,6 +1814,11 @@ const SVG_VIEWPORT_BASE_CSS = `#app {
   cursor: grab;
   overflow: hidden;
   position: relative;
+  touch-action: none;
+}
+.oaks-svg-viewport:focus-visible {
+  outline: 2px solid var(--oaks-accent);
+  outline-offset: -2px;
 }
 .oaks-svg-viewport.is-dragging {
   cursor: grabbing;
@@ -1589,11 +1830,21 @@ const SVG_VIEWPORT_BASE_CSS = `#app {
 }
 `;
 
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
 /**
  * Creates a reusable pan/zoom SVG viewport controller with pointer-drag panning
- * (including `pointercancel` and drag-threshold click suppression), cursor-anchored
- * wheel zoom, center-anchored `+/-` toolbar buttons, `ResizeObserver` auto-refit,
- * selection pill, optional notice banner, centered empty state, and clean teardown.
+ * (including `setPointerCapture`, `pointercancel`, multi-touch pinch-to-zoom, and
+ * drag-threshold click suppression), smooth `deltaY`-scaled wheel zoom, keyboard
+ * pan/zoom, `prefers-reduced-motion` support, center-anchored `+/-` toolbar buttons,
+ * `ResizeObserver` auto-refit, selection pill, optional notice banner, centered empty
+ * state, and clean teardown.
  */
 export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandle {
   const minZoom = options.minZoom ?? 0.15;
@@ -1625,6 +1876,8 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
 
   let dragging = false;
   let activePointerId: number | null = null;
+  const activePointers = new Map<number, { x: number; y: number }>();
+  let pinchDistance: number | null = null;
   let hasDraggedPastThreshold = false;
   let suppressNextClick = false;
   let suppressClickTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1640,7 +1893,36 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
     }
   };
 
+  const getPinchMetrics = (): { dist: number; midX: number; midY: number } | null => {
+    if (activePointers.size < 2) return null;
+    const pts = Array.from(activePointers.values());
+    const a = pts[0]!;
+    const b = pts[1]!;
+    return {
+      dist: Math.hypot(b.x - a.x, b.y - a.y),
+      midX: (a.x + b.x) / 2,
+      midY: (a.y + b.y) / 2,
+    };
+  };
+
   const onPointerMove = (e: PointerEvent) => {
+    if (activePointers.has(e.pointerId)) {
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (activePointers.size >= 2 && viewportEl) {
+      const metrics = getPinchMetrics();
+      if (metrics && metrics.dist > 0) {
+        if (pinchDistance !== null && pinchDistance > 0) {
+          const rect = viewportEl.getBoundingClientRect();
+          const factor = Math.min(2, Math.max(0.5, metrics.dist / pinchDistance));
+          zoomAt(factor, metrics.midX - rect.left, metrics.midY - rect.top);
+        }
+        pinchDistance = metrics.dist;
+      }
+      return;
+    }
+
     if (!dragging || e.pointerId !== activePointerId) return;
     if (!hasDraggedPastThreshold) {
       if (Math.hypot(e.clientX - downClientX, e.clientY - downClientY) < dragThresholdPx) {
@@ -1656,6 +1938,17 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
   };
 
   const endDrag = (e: PointerEvent) => {
+    activePointers.delete(e.pointerId);
+    if (activePointers.size < 2) {
+      pinchDistance = null;
+    }
+    try {
+      if (viewportEl?.hasPointerCapture?.(e.pointerId)) {
+        viewportEl.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore if pointer capture is unavailable or already released
+    }
     if (!dragging || e.pointerId !== activePointerId) return;
     if (hasDraggedPastThreshold) {
       suppressNextClick = true;
@@ -1679,9 +1972,44 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
     e.stopPropagation();
   };
 
+  const onViewportKeydown = (e: KeyboardEvent) => {
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    const target = e.target as Element | null;
+    const tag = target?.tagName?.toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+
+    if (e.key === '+' || e.key === '=') {
+      e.preventDefault();
+      zoomCenter(1.18);
+    } else if (e.key === '-' || e.key === '_') {
+      e.preventDefault();
+      zoomCenter(0.85);
+    } else if (e.key === '0') {
+      e.preventDefault();
+      hasUserZoomed = false;
+      fitToViewport({ animate: true });
+    } else if (
+      (target === viewportEl || target === svgEl) &&
+      (e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight')
+    ) {
+      e.preventDefault();
+      const step = e.shiftKey ? 120 : 48;
+      if (e.key === 'ArrowUp') panY += step;
+      else if (e.key === 'ArrowDown') panY -= step;
+      else if (e.key === 'ArrowLeft') panX += step;
+      else if (e.key === 'ArrowRight') panX -= step;
+      hasUserZoomed = true;
+      applyTransform();
+    }
+  };
+
   function applyTransform(opts?: { animate?: boolean }) {
     if (!svgEl) return;
-    svgEl.style.transition = opts?.animate ? animationTransition : 'none';
+    svgEl.style.transition =
+      opts?.animate && !prefersReducedMotion() ? animationTransition : 'none';
     svgEl.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
   }
 
@@ -1709,6 +2037,7 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
     const app = options.container ?? document.getElementById('app');
     if (!app || viewportEl) return;
     hostContainer = app;
+    app.classList.add('oaks-viewport-host');
 
     applyOaksTheme(currentTheme);
     injectStyle(SVG_VIEWPORT_BASE_CSS, 'oaks-svg-viewport-styles');
@@ -1729,12 +2058,14 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
         fitToViewport({ animate: true });
       },
       onZoomIn: () => zoomCenter(1.18),
+      ...(options.onCenter ? { onCenter: options.onCenter } : {}),
     });
 
     viewportEl = document.createElement('div');
     viewportEl.className = options.viewportClass
       ? `oaks-svg-viewport ${options.viewportClass}`
       : 'oaks-svg-viewport';
+    viewportEl.tabIndex = 0;
 
     svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svgEl.id = options.svgId;
@@ -1750,8 +2081,25 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
     app.append(...nodes);
 
     viewportEl.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || activePointerId !== null) return;
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
       if (dragIgnoreSelector && (e.target as Element | null)?.closest(dragIgnoreSelector)) return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try {
+        viewportEl?.setPointerCapture?.(e.pointerId);
+      } catch {
+        // ignore if pointer capture is unsupported in test environments
+      }
+
+      if (activePointers.size >= 2) {
+        dragging = false;
+        activePointerId = null;
+        hasDraggedPastThreshold = false;
+        viewportEl?.classList.remove('is-dragging');
+        pinchDistance = getPinchMetrics()?.dist ?? null;
+        return;
+      }
+
+      if (activePointerId !== null) return;
       clearSuppressTimer();
       dragging = true;
       activePointerId = e.pointerId;
@@ -1763,6 +2111,7 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
       startY = e.clientY - panY;
     });
     viewportEl.addEventListener('click', onCaptureClick, true);
+    viewportEl.addEventListener('keydown', onViewportKeydown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', endDrag);
     window.addEventListener('pointercancel', endDrag);
@@ -1771,7 +2120,14 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
       'wheel',
       (e) => {
         e.preventDefault();
-        const factor = e.deltaY < 0 ? 1.12 : 0.89;
+        let normalizedDelta = e.deltaY;
+        if (e.deltaMode === 1) {
+          normalizedDelta *= 16;
+        } else if (e.deltaMode === 2) {
+          normalizedDelta *= viewportEl?.clientHeight || 600;
+        }
+        const intensity = e.ctrlKey ? 0.01 : 0.002;
+        const factor = Math.min(2, Math.max(0.5, Math.exp(-normalizedDelta * intensity)));
         const rect = viewportEl!.getBoundingClientRect();
         zoomAt(factor, e.clientX - rect.left, e.clientY - rect.top);
       },
@@ -1851,13 +2207,21 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
     fitToViewport({ animate: opts?.animate, origin: lastOrigin, focus: target });
   }
 
-  function setNotice(message: string | null, dismissLabel = 'Dismiss') {
+  function setNotice(
+    message: string | null,
+    dismissLabel = 'Dismiss',
+    noticeOpts?: NoticeBannerShowOptions,
+  ) {
     if (!notice) return;
     if (!message || notice.isDismissed()) {
       notice.hide();
       return;
     }
-    notice.show(message, dismissLabel);
+    notice.show(message, dismissLabel, noticeOpts);
+  }
+
+  function resetNoticeDismissed() {
+    notice?.resetDismissed();
   }
 
   function showEmpty(message: string) {
@@ -1879,6 +2243,8 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
     window.removeEventListener('pointerup', endDrag);
     window.removeEventListener('pointercancel', endDrag);
     viewportEl?.removeEventListener('click', onCaptureClick, true);
+    viewportEl?.removeEventListener('keydown', onViewportKeydown);
+    hostContainer?.classList.remove('oaks-viewport-host');
     hostContainer?.replaceChildren();
     hostContainer = null;
     viewportEl = null;
@@ -1889,6 +2255,8 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
     emptyState = null;
     dragging = false;
     activePointerId = null;
+    activePointers.clear();
+    pinchDistance = null;
     hasDraggedPastThreshold = false;
     suppressNextClick = false;
   }
@@ -1909,6 +2277,7 @@ export function createSvgViewport(options: SvgViewportOptions): SvgViewportHandl
     compensateOriginShift,
     recenter,
     setNotice,
+    resetNoticeDismissed,
     showEmpty,
     hideEmpty,
     setAriaLabel: (label) => {
@@ -2001,15 +2370,108 @@ export function sanitizeCssColor(color: string | undefined, fallback: string): s
   return fallback;
 }
 
+const NAMED_CSS_RGB: Readonly<Record<string, [number, number, number]>> = {
+  aqua: [0, 255, 255],
+  beige: [245, 245, 220],
+  black: [0, 0, 0],
+  blue: [0, 0, 255],
+  brown: [165, 42, 42],
+  coral: [255, 127, 80],
+  crimson: [220, 20, 60],
+  cyan: [0, 255, 255],
+  darkblue: [0, 0, 139],
+  darkgray: [169, 169, 169],
+  darkgreen: [0, 100, 0],
+  darkgrey: [169, 169, 169],
+  darkred: [139, 0, 0],
+  dimgray: [105, 105, 105],
+  dimgrey: [105, 105, 105],
+  fuchsia: [255, 0, 255],
+  gold: [255, 215, 0],
+  gray: [128, 128, 128],
+  green: [0, 128, 0],
+  grey: [128, 128, 128],
+  indigo: [75, 0, 130],
+  ivory: [255, 255, 240],
+  lightblue: [173, 216, 230],
+  lightgray: [211, 211, 211],
+  lightgreen: [144, 238, 144],
+  lightgrey: [211, 211, 211],
+  lightyellow: [255, 255, 224],
+  lime: [0, 255, 0],
+  magenta: [255, 0, 255],
+  maroon: [128, 0, 0],
+  midnightblue: [25, 25, 112],
+  navy: [0, 0, 128],
+  olive: [128, 128, 0],
+  orange: [255, 165, 0],
+  pink: [255, 192, 203],
+  purple: [128, 0, 128],
+  red: [255, 0, 0],
+  silver: [192, 192, 192],
+  snow: [255, 250, 250],
+  teal: [0, 128, 128],
+  violet: [238, 130, 238],
+  white: [255, 255, 255],
+  whitesmoke: [245, 245, 245],
+  yellow: [255, 255, 0],
+};
+
+function parseAlphaToken(raw: string | undefined): number {
+  if (!raw) return 1;
+  const trimmed = raw.trim();
+  if (trimmed.endsWith('%')) {
+    const pct = Number(trimmed.slice(0, -1));
+    return Number.isFinite(pct) ? Math.min(1, Math.max(0, pct / 100)) : 1;
+  }
+  const num = Number(trimmed);
+  return Number.isFinite(num) ? Math.min(1, Math.max(0, num)) : 1;
+}
+
+function parseRgbChannel(raw: string): number {
+  const trimmed = raw.trim();
+  if (trimmed.endsWith('%')) {
+    const pct = Number(trimmed.slice(0, -1));
+    return Number.isFinite(pct) ? Math.min(255, Math.max(0, (pct / 100) * 255)) : NaN;
+  }
+  const num = Number(trimmed);
+  return Number.isFinite(num) ? Math.min(255, Math.max(0, num)) : NaN;
+}
+
+function hslToRgb(hDeg: number, sPct: number, lPct: number): [number, number, number] {
+  const h = ((hDeg % 360) + 360) % 360;
+  const s = Math.min(1, Math.max(0, sPct / 100));
+  const l = Math.min(1, Math.max(0, lPct / 100));
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = l - c / 2;
+  let r1 = 0;
+  let g1 = 0;
+  let b1 = 0;
+  if (h < 60) [r1, g1, b1] = [c, x, 0];
+  else if (h < 120) [r1, g1, b1] = [x, c, 0];
+  else if (h < 180) [r1, g1, b1] = [0, c, x];
+  else if (h < 240) [r1, g1, b1] = [0, x, c];
+  else if (h < 300) [r1, g1, b1] = [x, 0, c];
+  else [r1, g1, b1] = [c, 0, x];
+  return [Math.round((r1 + m) * 255), Math.round((g1 + m) * 255), Math.round((b1 + m) * 255)];
+}
+
 /**
- * Returns `true` when a CSS hex (`#RGB`/`#RRGGBB`) or `rgb()`/`rgba()` color
- * has low relative luminance (< 0.5), useful for choosing light vs. dark foreground text.
+ * Returns `true` when a CSS hex (`#RGB`/`#RGBA`/`#RRGGBB`/`#RRGGBBAA`),
+ * `rgb()`/`rgba()` (numeric or percentage), `hsl()`/`hsla()`, or common named
+ * color has low relative luminance (< 0.5). Returns `fallbackDark` when the
+ * color is transparent (alpha < 0.5) or unrecognized (e.g. `var(...)`).
  */
-export function isColorDark(color: string): boolean {
+export function isColorDark(color: string, fallbackDark = false): boolean {
   const trimmed = color.trim();
+  const lower = trimmed.toLowerCase();
+  if (!lower || lower === 'transparent') return fallbackDark;
+
   let r: number;
   let g: number;
   let b: number;
+  let alpha = 1;
 
   if (SAFE_HEX_COLOR_RE.test(trimmed)) {
     const hex = trimmed.slice(1);
@@ -2017,20 +2479,203 @@ export function isColorDark(color: string): boolean {
       r = parseInt(hex[0]! + hex[0]!, 16);
       g = parseInt(hex[1]! + hex[1]!, 16);
       b = parseInt(hex[2]! + hex[2]!, 16);
+      if (hex.length === 4) {
+        alpha = parseInt(hex[3]! + hex[3]!, 16) / 255;
+      }
     } else {
       r = parseInt(hex.slice(0, 2), 16);
       g = parseInt(hex.slice(2, 4), 16);
       b = parseInt(hex.slice(4, 6), 16);
+      if (hex.length === 8) {
+        alpha = parseInt(hex.slice(6, 8), 16) / 255;
+      }
     }
+  } else if (lower in NAMED_CSS_RGB) {
+    [r, g, b] = NAMED_CSS_RGB[lower]!;
   } else {
-    const rgbMatch = /^rgba?\(\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)/i.exec(trimmed);
-    if (!rgbMatch) return false;
-    r = Number(rgbMatch[1]);
-    g = Number(rgbMatch[2]);
-    b = Number(rgbMatch[3]);
-    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return false;
+    const rgbMatch =
+      /^rgba?\(\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)(?:\s*[,/]\s*([0-9.]+%?))?\s*\)$/i.exec(
+        trimmed,
+      );
+    if (rgbMatch) {
+      r = parseRgbChannel(rgbMatch[1]!);
+      g = parseRgbChannel(rgbMatch[2]!);
+      b = parseRgbChannel(rgbMatch[3]!);
+      alpha = parseAlphaToken(rgbMatch[4]);
+      if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) {
+        return fallbackDark;
+      }
+    } else {
+      const hslMatch =
+        /^hsla?\(\s*(-?[0-9.]+)(deg|rad|turn)?\s*[,\s]\s*([0-9.]+)%\s*[,\s]\s*([0-9.]+)%(?:\s*[,/]\s*([0-9.]+%?))?\s*\)$/i.exec(
+          trimmed,
+        );
+      if (!hslMatch) return fallbackDark;
+      let hue = Number(hslMatch[1]);
+      const unit = hslMatch[2]?.toLowerCase();
+      if (unit === 'rad') hue = (hue * 180) / Math.PI;
+      else if (unit === 'turn') hue *= 360;
+      const sat = Number(hslMatch[3]);
+      const light = Number(hslMatch[4]);
+      alpha = parseAlphaToken(hslMatch[5]);
+      if (!Number.isFinite(hue) || !Number.isFinite(sat) || !Number.isFinite(light)) {
+        return fallbackDark;
+      }
+      [r, g, b] = hslToRgb(hue, sat, light);
+    }
   }
 
+  if (alpha < 0.5) return fallbackDark;
   const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
   return luminance < 0.5;
+}
+
+// ---------------------------------------------------------------------------
+// Declarative Settings Schema Validator
+// ---------------------------------------------------------------------------
+
+/** Outcome returned by `validateSettingsSchema`. */
+export interface SettingsSchemaValidationResult {
+  valid: boolean;
+  errors: string[];
+}
+
+const VALID_FIELD_TYPES = new Set(['boolean', 'select', 'number', 'string', 'color']);
+
+/**
+ * Validates a plugin's declarative `SettingsSchema` for duplicate keys/section IDs,
+ * missing labels, invalid numeric bounds (`min > max`, `step <= 0`, out-of-range
+ * default), or select defaults that do not match any declared option value.
+ */
+export function validateSettingsSchema(schema: unknown): SettingsSchemaValidationResult {
+  const errors: string[] = [];
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+    return { valid: false, errors: ['settingsSchema must be an object'] };
+  }
+  const s = schema as Partial<SettingsSchema>;
+  if (!Array.isArray(s.sections)) {
+    return { valid: false, errors: ['settingsSchema.sections must be an array'] };
+  }
+
+  const seenSectionIds = new Set<string>();
+  const seenFieldKeys = new Set<string>();
+
+  for (let si = 0; si < s.sections.length; si++) {
+    const sec = s.sections[si] as Record<string, unknown> | undefined;
+    const secLabel = `sections[${si}]`;
+    if (!sec || typeof sec !== 'object' || Array.isArray(sec)) {
+      errors.push(`${secLabel} must be an object`);
+      continue;
+    }
+    if (typeof sec.id !== 'string' || !sec.id.trim()) {
+      errors.push(`${secLabel}.id must be a non-empty string`);
+    } else if (seenSectionIds.has(sec.id)) {
+      errors.push(`Duplicate section id "${sec.id}"`);
+    } else {
+      seenSectionIds.add(sec.id);
+    }
+    if (typeof sec.title !== 'string' || !sec.title.trim()) {
+      errors.push(`${secLabel}.title must be a non-empty string`);
+    }
+    if (!Array.isArray(sec.fields)) {
+      errors.push(`${secLabel}.fields must be an array`);
+      continue;
+    }
+
+    for (let fi = 0; fi < sec.fields.length; fi++) {
+      const field = sec.fields[fi] as Record<string, unknown> | undefined;
+      const fLabel = `${secLabel}.fields[${fi}]`;
+      if (!field || typeof field !== 'object' || Array.isArray(field)) {
+        errors.push(`${fLabel} must be an object`);
+        continue;
+      }
+      if (typeof field.key !== 'string' || !field.key.trim()) {
+        errors.push(`${fLabel}.key must be a non-empty string`);
+      } else if (seenFieldKeys.has(field.key)) {
+        errors.push(`Duplicate field key "${field.key}"`);
+      } else {
+        seenFieldKeys.add(field.key);
+      }
+      if (typeof field.label !== 'string' || !field.label.trim()) {
+        errors.push(`${fLabel}.label must be a non-empty string`);
+      }
+      if (typeof field.type !== 'string' || !VALID_FIELD_TYPES.has(field.type)) {
+        errors.push(`${fLabel}.type must be one of boolean, select, number, string, color`);
+        continue;
+      }
+
+      switch (field.type) {
+        case 'boolean':
+          if (typeof field.default !== 'boolean') {
+            errors.push(`${fLabel}.default must be a boolean`);
+          }
+          break;
+        case 'string':
+        case 'color':
+          if (typeof field.default !== 'string') {
+            errors.push(`${fLabel}.default must be a string`);
+          }
+          break;
+        case 'number': {
+          if (typeof field.default !== 'number' || !Number.isFinite(field.default)) {
+            errors.push(`${fLabel}.default must be a finite number`);
+          }
+          const hasMin = field.min !== undefined;
+          const hasMax = field.max !== undefined;
+          if (hasMin && (typeof field.min !== 'number' || !Number.isFinite(field.min))) {
+            errors.push(`${fLabel}.min must be a finite number`);
+          }
+          if (hasMax && (typeof field.max !== 'number' || !Number.isFinite(field.max))) {
+            errors.push(`${fLabel}.max must be a finite number`);
+          }
+          if (
+            typeof field.min === 'number' &&
+            typeof field.max === 'number' &&
+            field.min > field.max
+          ) {
+            errors.push(`${fLabel}.min (${field.min}) must be <= max (${field.max})`);
+          }
+          if (
+            field.step !== undefined &&
+            (typeof field.step !== 'number' || !Number.isFinite(field.step) || field.step <= 0)
+          ) {
+            errors.push(`${fLabel}.step must be a positive finite number`);
+          }
+          if (typeof field.default === 'number' && Number.isFinite(field.default)) {
+            if (typeof field.min === 'number' && field.default < field.min) {
+              errors.push(`${fLabel}.default (${field.default}) is below min (${field.min})`);
+            }
+            if (typeof field.max === 'number' && field.default > field.max) {
+              errors.push(`${fLabel}.default (${field.default}) exceeds max (${field.max})`);
+            }
+          }
+          break;
+        }
+        case 'select': {
+          if (!Array.isArray(field.options) || field.options.length === 0) {
+            errors.push(`${fLabel}.options must be a non-empty array`);
+          } else {
+            const values = new Set<string>();
+            for (let oi = 0; oi < field.options.length; oi++) {
+              const opt = field.options[oi] as Record<string, unknown> | undefined;
+              if (!opt || typeof opt !== 'object' || typeof opt.value !== 'string') {
+                errors.push(`${fLabel}.options[${oi}].value must be a string`);
+              } else {
+                values.add(opt.value);
+              }
+              if (!opt || typeof opt.label !== 'string' || !opt.label.trim()) {
+                errors.push(`${fLabel}.options[${oi}].label must be a non-empty string`);
+              }
+            }
+            if (typeof field.default !== 'string' || !values.has(field.default)) {
+              errors.push(`${fLabel}.default must match one of the declared select option values`);
+            }
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  return { valid: errors.length === 0, errors };
 }

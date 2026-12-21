@@ -27,6 +27,8 @@ export interface LoadGedcomUrlOptions {
   corsProxyUrl?: string;
   label?: string;
   signal?: AbortSignal;
+  /** Fetch timeout in ms when no `signal` is provided (or combined with `signal`). Defaults to 30,000 ms. */
+  timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
 
@@ -49,6 +51,57 @@ function extractOrigin(url: string): string {
   } catch {
     return url;
   }
+}
+
+const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
+
+function looksLikeHtmlBuffer(buffer: ArrayBuffer): boolean {
+  const bytes = new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 512));
+  const head = new TextDecoder('utf-8', { fatal: false })
+    .decode(bytes)
+    .replace(/^\uFEFF/, '')
+    .trimStart()
+    .toLowerCase();
+  return head.startsWith('<!doctype html') || head.startsWith('<html');
+}
+
+function createFetchTimeoutSignal(
+  userSignal: AbortSignal | undefined,
+  timeoutMs: number | undefined,
+): { signal: AbortSignal | undefined; cleanup: () => void; timedOut: () => boolean } {
+  const effectiveTimeout = timeoutMs ?? (userSignal ? undefined : DEFAULT_FETCH_TIMEOUT_MS);
+  if (
+    effectiveTimeout === undefined ||
+    !Number.isFinite(effectiveTimeout) ||
+    effectiveTimeout <= 0
+  ) {
+    return { signal: userSignal, cleanup: () => {}, timedOut: () => false };
+  }
+  const controller = new AbortController();
+  let didTimeout = false;
+  const timer = setTimeout(() => {
+    didTimeout = true;
+    controller.abort(new Error(`Timed out loading GEDCOM URL after ${effectiveTimeout} ms`));
+  }, effectiveTimeout);
+
+  const onUserAbort = () => controller.abort(userSignal?.reason);
+  if (userSignal) {
+    if (userSignal.aborted) {
+      clearTimeout(timer);
+      controller.abort(userSignal.reason);
+    } else {
+      userSignal.addEventListener('abort', onUserAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      userSignal?.removeEventListener('abort', onUserAbort);
+    },
+    timedOut: () => didTimeout,
+  };
 }
 
 /**
@@ -75,11 +128,39 @@ export async function loadGedcomFromUrl(
   const allowFallback = Boolean(corsProxyUrl) && options.allowCorsProxyFallback !== false;
 
   const fetchBuffer = async (target: string): Promise<ArrayBuffer> => {
-    const resp = await fetchImpl(target, { signal: options.signal });
-    if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status} ${resp.statusText} loading ${target}`);
+    const { signal, cleanup, timedOut } = createFetchTimeoutSignal(
+      options.signal,
+      options.timeoutMs,
+    );
+    try {
+      const resp = await fetchImpl(target, { signal });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status} ${resp.statusText} loading ${target}`);
+      }
+      const contentType = (resp.headers?.get('content-type') ?? '').toLowerCase();
+      const buf = await resp.arrayBuffer();
+      if (
+        contentType.includes('text/html') ||
+        contentType.includes('application/xhtml+xml') ||
+        looksLikeHtmlBuffer(buf)
+      ) {
+        throw new Error(
+          `The URL returned an HTML web page instead of a GEDCOM (.ged/.gdz) file. Provide a direct download URL to the raw file.`,
+        );
+      }
+      return buf;
+    } catch (err) {
+      if (timedOut()) {
+        const timeoutErr = new Error(
+          `Timed out loading GEDCOM URL after ${options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS} ms`,
+        ) as Error & { code?: string };
+        timeoutErr.code = 'TIMEOUT';
+        throw timeoutErr;
+      }
+      throw err;
+    } finally {
+      cleanup();
     }
-    return resp.arrayBuffer();
   };
 
   let buffer: ArrayBuffer;

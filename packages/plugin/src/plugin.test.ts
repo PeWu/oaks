@@ -413,4 +413,84 @@ describe('@oaksjs/plugin runtime client', () => {
     handle.destroy();
     channel.port1.close();
   });
+
+  it('queues state notifications arriving while async onInit is pending and runs them in order after onInit', async () => {
+    const channel = new MessageChannel();
+    const order: string[] = [];
+    let resolveInitGate: (() => void) | undefined;
+    const initGate = new Promise<void>((r) => {
+      resolveInitGate = r;
+    });
+
+    channel.port1.onmessage = (ev: MessageEvent<PluginToShellMessage>) => {
+      const msg = ev.data;
+      if (msg.kind === 'notification' && msg.method === 'booted') {
+        const init: InitPayload = {
+          protocolVersion: '1',
+          paneId: 'pane-queue',
+          activeFormat: 'simple',
+          locale: 'en',
+          theme: 'light',
+          rootPersonId: 'I1',
+          selectedPersonId: null,
+          settings: {},
+          pluginState: null,
+          sourceInfo: { id: 'demo', label: 'Demo', nativeFormat: 'gedcom', isEager: true },
+        };
+        channel.port1.postMessage({
+          kind: 'notification',
+          method: 'init',
+          params: init,
+        } satisfies ShellToPluginMessage);
+        // Send state updates immediately before async onInit finishes
+        channel.port1.postMessage({
+          kind: 'notification',
+          method: 'setTheme',
+          params: { theme: 'dark' },
+        } satisfies ShellToPluginMessage);
+        channel.port1.postMessage({
+          kind: 'notification',
+          method: 'setLocale',
+          params: { locale: 'pl' },
+        } satisfies ShellToPluginMessage);
+        channel.port1.postMessage({
+          kind: 'notification',
+          method: 'setSelectedPerson',
+          params: { personId: 'I2' },
+        } satisfies ShellToPluginMessage);
+      }
+    };
+    channel.port1.start();
+
+    const handle = createPlugin<'simple'>(
+      {
+        async onInit() {
+          order.push('onInit:start');
+          await initGate;
+          order.push('onInit:end');
+          return { settingsSchema: { sections: [] }, supportedExports: [] };
+        },
+        onThemeChange(theme) {
+          order.push(`theme:${theme}`);
+        },
+        onLocaleChange(locale) {
+          order.push(`locale:${locale}`);
+        },
+        onSelectedPersonChange(personId) {
+          order.push(`select:${personId}`);
+        },
+      },
+      { port: channel.port2 },
+    );
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(order).toEqual(['onInit:start']);
+    resolveInitGate?.();
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(order).toEqual(['onInit:start', 'onInit:end', 'theme:dark', 'locale:pl', 'select:I2']);
+
+    handle.destroy();
+    channel.port1.close();
+  });
 });

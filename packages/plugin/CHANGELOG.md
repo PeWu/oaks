@@ -1,5 +1,15 @@
 # @oaksjs/plugin
 
+## 0.1.7
+
+### Patch Changes
+
+- Serialize incoming state notifications (`setTheme`, `setLocale`, `setSettings`, `setRootPerson`, `setSelectedPerson`) until `onInit` resolves so they never race with plugin initialization.
+- Forward unhandled host-level keyboard shortcuts (`Escape`, `/`, `Cmd/Ctrl+K`, `Alt+1/2/3`) outside text inputs via the `hostShortcut` notification, and add `'PRIVATE_PROFILE'` to `ErrorCode`.
+- Upgrade `createSvgViewport` with `touch-action: none`, `setPointerCapture`/`releasePointerCapture`, two-finger pinch-to-zoom, smooth `deltaY`-scaled wheel zoom, `prefers-reduced-motion` support, optional `onCenter` toolbar button, keyboard pan/zoom, `resetNoticeDismissed()`, and `.oaks-viewport-host` container support.
+- Upgrade `OAKS_THEME_CSS` and chrome helpers: add `--oaks-text-secondary` and `--oaks-error-*` tokens, darken light `--oaks-text-muted` to `#475569` for WCAG AA contrast, raise narrow-pane pill stacking to `480px`, add `role="toolbar"` + `pointer: coarse` 44×44px touch targets, add `tone` (`info`/`warn`/`error` with `role="alert"`) to `createNoticeBanner`, and preserve focus on `createSelectionPill` / `createNoticeBanner` updates.
+- Fix `mergeSettings` to ignore explicit `undefined` values, prevent invalid calendar day rollover in `formatDateParts`, add `compact` option to `formatSimpleDate`, respect `scope.truncated === false` in `isPartialSubgraph`, enhance `isColorDark()` with named/alpha/percentage-RGB/HSL support, resolve `--oaks-*` CSS variables in `svgToCanvas` / `svgToPngArrayBuffer` (`resolveOaksCssVariables`), and export `wrapPrintHtml()` and `validateSettingsSchema()`.
+
 ## 0.1.6
 
 ### Patch Changes

@@ -1,9 +1,11 @@
+import { resolveLocalizedManifestMetadata } from '@oaksjs/plugin/manifest';
 import {
   OAKS_PROTOCOL_VERSION,
   type DataFormat,
   type ExportFormat,
   type ExportOptions,
   type ExportResult,
+  type HostShortcutEvent,
   type InitPayload,
   type OaksBootstrapMessage,
   type OpenPersonLinkResult,
@@ -51,6 +53,8 @@ export interface PaneSessionCallbacks {
   onUpdateSettingsSchema?: (schema: SettingsSchema) => void;
   onPopupBlocked?: (info: { personId: string; url: string }) => void;
   onFatalError?: (err: { message: string; stack?: string; source?: string }) => void;
+  /** Optional callback invoked when the plugin forwards an unhandled host keyboard shortcut. */
+  onHostShortcut?: (shortcut: HostShortcutEvent) => void;
   onSubgraphLoaded?: (
     people: Array<{ id: string; name: string; birthYear?: number; deathYear?: number }>,
   ) => void;
@@ -136,6 +140,7 @@ export class PaneSession {
   private readonly pendingExports = new Map<string, PendingExport>();
   private exportSeq = 0;
   private sessionEpoch = 0;
+  private initSent = false;
   private pendingBootReject: ((err: Error) => void) | null = null;
 
   // Remember last mounted target so switching DataSource recreates the iframe cleanly
@@ -223,11 +228,14 @@ export class PaneSession {
       return Promise.reject(err);
     }
 
+    const localizedTitle = resolveLocalizedManifestMetadata(verified.manifest, this.locale).title;
     const srcdoc = buildSrcdocHtml({
       nonce,
       bootstrapToken,
       csp,
-      title: verified.manifest.title,
+      title: localizedTitle,
+      theme: this.theme,
+      locale: this.locale,
     });
 
     const iframe = document.createElement('iframe');
@@ -235,6 +243,7 @@ export class PaneSession {
     iframe.setAttribute('sandbox', 'allow-scripts');
     iframe.setAttribute('data-oaks-pane', this.paneId);
     iframe.setAttribute('data-oaks-plugin', verified.manifest.id);
+    iframe.title = localizedTitle;
     iframe.style.width = '100%';
     iframe.style.height = '100%';
     iframe.style.border = '0';
@@ -296,6 +305,7 @@ export class PaneSession {
     const iframe = document.createElement('iframe');
     iframe.setAttribute('data-oaks-pane', this.paneId);
     iframe.setAttribute('data-oaks-dev-mode', 'true');
+    iframe.title = target.title || 'OAKS Plugin';
     iframe.style.width = '100%';
     iframe.style.height = '100%';
     iframe.style.border = '0';
@@ -358,31 +368,47 @@ export class PaneSession {
 
   setRootPerson(personId: string | null): void {
     this.rootPersonId = personId;
-    this.post({ kind: 'notification', method: 'setRootPerson', params: { personId } });
+    if (this.initSent) {
+      this.post({ kind: 'notification', method: 'setRootPerson', params: { personId } });
+    }
   }
 
   setSelectedPerson(personId: string | null): void {
     this.selectedPersonId = personId;
-    this.post({ kind: 'notification', method: 'setSelectedPerson', params: { personId } });
+    if (this.initSent) {
+      this.post({ kind: 'notification', method: 'setSelectedPerson', params: { personId } });
+    }
   }
 
   setSettings(settings: SettingsValues): void {
     this.settings = { ...settings };
-    this.post({
-      kind: 'notification',
-      method: 'setSettings',
-      params: { settings: this.settings },
-    });
+    if (this.initSent) {
+      this.post({
+        kind: 'notification',
+        method: 'setSettings',
+        params: { settings: this.settings },
+      });
+    }
   }
 
   setLocale(locale: string): void {
     this.locale = locale;
-    this.post({ kind: 'notification', method: 'setLocale', params: { locale } });
+    if (this.iframe && this.lastBundle) {
+      this.iframe.title = resolveLocalizedManifestMetadata(
+        this.lastBundle.manifest,
+        this.locale,
+      ).title;
+    }
+    if (this.initSent) {
+      this.post({ kind: 'notification', method: 'setLocale', params: { locale } });
+    }
   }
 
   setTheme(theme: ThemeMode): void {
     this.theme = theme;
-    this.post({ kind: 'notification', method: 'setTheme', params: { theme } });
+    if (this.initSent) {
+      this.post({ kind: 'notification', method: 'setTheme', params: { theme } });
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -514,6 +540,7 @@ export class PaneSession {
       const sendInit = () => {
         if (initSent || !this.port || this.sessionEpoch !== myEpoch) return;
         initSent = true;
+        this.initSent = true;
         const init: InitPayload = {
           protocolVersion: OAKS_PROTOCOL_VERSION,
           paneId: this.paneId,
@@ -624,8 +651,27 @@ export class PaneSession {
                 if (!settled) {
                   fail(new Error(`Plugin fatal error during boot: ${fatal.message}`));
                 } else {
+                  this.teardownIframeOnly();
                   this.setState('error', fatal.message);
                 }
+                break;
+              }
+              case 'hostShortcut': {
+                if (
+                  !params ||
+                  typeof params !== 'object' ||
+                  typeof (params as { key?: unknown }).key !== 'string'
+                )
+                  break;
+                const s = params as HostShortcutEvent;
+                this.callbacks.onHostShortcut?.({
+                  key: s.key,
+                  ...(typeof s.code === 'string' ? { code: s.code } : {}),
+                  ...(s.ctrlKey ? { ctrlKey: true } : {}),
+                  ...(s.metaKey ? { metaKey: true } : {}),
+                  ...(s.altKey ? { altKey: true } : {}),
+                  ...(s.shiftKey ? { shiftKey: true } : {}),
+                });
                 break;
               }
             }
@@ -957,7 +1003,7 @@ export class PaneSession {
         const id = rec.pointer.replace(/^@|@$/g, '').trim();
         if (!id) continue;
         const nameTag = rec.tree?.find((t) => t.tag === 'NAME');
-        const name = (nameTag?.data ?? '').replace(/\//g, '').replace(/\s+/g, ' ').trim() || id;
+        const name = (nameTag?.data ?? '').replace(/\//g, '').replace(/\s+/g, ' ').trim();
         const extractYear = (evTag: string): number | undefined => {
           const ev = rec.tree?.find((t) => t.tag === evTag);
           const dateStr = ev?.tree?.find((t) => t.tag === 'DATE')?.data ?? '';
@@ -1037,6 +1083,7 @@ export class PaneSession {
 
   private teardownIframeOnly() {
     this.sessionEpoch += 1;
+    this.initSent = false;
     if (this.pendingBootReject) {
       const rej = this.pendingBootReject;
       this.pendingBootReject = null;
@@ -1179,6 +1226,7 @@ function classifyErrorCode(err: unknown): ProtocolError['code'] {
     if (
       c === 'CANCELLED' ||
       c === 'NOT_FOUND' ||
+      c === 'PRIVATE_PROFILE' ||
       c === 'RATE_LIMITED' ||
       c === 'TIMEOUT' ||
       c === 'INVALID_PARAMS' ||

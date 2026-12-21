@@ -163,4 +163,33 @@ describe('createMockPluginHost', () => {
     wtHandle.destroy();
     wtHost.close();
   });
+
+  it('enforces allowedQueries in createMockPluginHost by rejecting undeclared queries with FORBIDDEN', async () => {
+    const host = createMockPluginHost<'simple'>({
+      allowedQueries: ['getPeople'],
+    });
+
+    let caughtCode: string | null = null;
+    const handle = createPlugin<'simple'>(
+      {
+        async onInit(_init, ctx) {
+          const ok = await ctx.getPeople({ ids: ['I1'], depth: 0 });
+          expect(ok.format).toBe('simple');
+          try {
+            await ctx.getAll();
+          } catch (err) {
+            if (err instanceof OaksProtocolError) caughtCode = err.code;
+          }
+          return { settingsSchema: { sections: [] }, supportedExports: [] };
+        },
+      },
+      { port: host.port },
+    );
+
+    await host.init();
+    expect(caughtCode).toBe('FORBIDDEN');
+
+    handle.destroy();
+    host.close();
+  });
 });

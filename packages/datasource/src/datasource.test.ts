@@ -1064,4 +1064,126 @@ describe('Streaming GEDCOM AST parser (parseGedcomRecords)', () => {
     expect(photoFetch).toHaveBeenCalledTimes(1);
     wt2.dispose();
   });
+
+  it('leaves unnamed GEDCOM search candidates with empty name and skips unnamed isolated stubs in getDefaultRootPersonId', async () => {
+    const ged = [
+      '0 HEAD',
+      '1 GEDC',
+      '2 VERS 5.5.1',
+      '0 @I1@ INDI',
+      '1 SEX U',
+      '0 @I2@ INDI',
+      '1 NAME Jan /Kowalski/',
+      '1 FAMS @F1@',
+      '0 @F1@ FAM',
+      '1 HUSB @I2@',
+      '0 TRLR',
+    ].join('\n');
+
+    const ds = new GedcomDataSource({ id: 'unnamed-test', label: 'Unnamed', gedcomText: ged });
+    const candidates = ds.getSearchablePeople();
+    const unnamed = candidates.find((c) => c.id === 'I1');
+    expect(unnamed?.name).toBe('');
+    expect(await ds.getDefaultRootPersonId()).toBe('I2');
+  });
+
+  it('guards loadGedcomFromUrl against HTML responses and enforces fetch timeoutMs', async () => {
+    const htmlFetch = vi.fn(
+      async () =>
+        new Response('<!DOCTYPE html><html><body>Login required</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        }),
+    );
+    await expect(
+      loadGedcomFromUrl({
+        url: 'https://example.test/page',
+        fetchImpl: htmlFetch as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/HTML web page instead of a GEDCOM/i);
+
+    const sniffFetch = vi.fn(
+      async () =>
+        new Response('<html><body>Not a GEDCOM</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream' },
+        }),
+    );
+    await expect(
+      loadGedcomFromUrl({
+        url: 'https://example.test/raw',
+        fetchImpl: sniffFetch as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/HTML web page instead of a GEDCOM/i);
+
+    const slowFetch = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        }),
+    );
+    await expect(
+      loadGedcomFromUrl({
+        url: 'https://example.test/slow.ged',
+        timeoutMs: 25,
+        fetchImpl: slowFetch as unknown as typeof fetch,
+      }),
+    ).rejects.toMatchObject({ code: 'TIMEOUT' });
+  });
+
+  it('surfaces PRIVATE_PROFILE/NOT_FOUND and accurate scope.truncated on WikiTreeDataSource queries', async () => {
+    const privateFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify([
+            {
+              resultByKey: { 'Secret-1': { Id: 999 } },
+              people: { '-1': { Id: -1, Privacy_IsPrivate: true } },
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    const wtPriv = new WikiTreeDataSource({
+      rootWikiTreeId: 'Secret-1',
+      onWikiTreeDomain: true,
+      fetchImpl: privateFetch as unknown as typeof fetch,
+    });
+    await expect(
+      wtPriv.getAncestors({ personId: 'Secret-1', generations: 2 }),
+    ).rejects.toMatchObject({
+      code: 'PRIVATE_PROFILE',
+    });
+    await expect(wtPriv.getPeople({ ids: ['Secret-1'], depth: 0 })).rejects.toMatchObject({
+      code: 'PRIVATE_PROFILE',
+    });
+    wtPriv.dispose();
+
+    // Complete small neighborhood without further ancestors sets scope.truncated = false
+    const completeFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify([
+            {
+              people: {
+                '1': { Id: 1, Name: 'Solo-1', FirstName: 'Solo', Father: 0, Mother: 0 },
+              },
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    const wtSolo = new WikiTreeDataSource({
+      rootWikiTreeId: 'Solo-1',
+      onWikiTreeDomain: true,
+      fetchImpl: completeFetch as unknown as typeof fetch,
+    });
+    const ancRes = await wtSolo.getAncestors({ personId: 'Solo-1', generations: 2 });
+    expect(ancRes.scope?.truncated).toBe(false);
+    const descRes = await wtSolo.getDescendants({ personId: 'Solo-1', generations: 2 });
+    expect(descRes.scope?.truncated).toBe(false);
+    wtSolo.dispose();
+  });
 });

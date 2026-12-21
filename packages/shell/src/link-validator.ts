@@ -21,6 +21,35 @@ function normalizeHttpUrl(raw: string): string | null {
   }
 }
 
+function defaultWindowOpener(href: string): unknown {
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    const a = document.createElement('a');
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.style.display = 'none';
+    (document.body ?? document.documentElement)?.appendChild(a);
+    try {
+      a.click();
+    } finally {
+      a.remove();
+    }
+    return true;
+  }
+  if (typeof window !== 'undefined' && typeof window.open === 'function') {
+    const win = window.open(href, '_blank');
+    if (win) {
+      try {
+        win.opener = null;
+      } catch {
+        // ignore cross-origin restrictions
+      }
+    }
+    return win;
+  }
+  return null;
+}
+
 /**
  * Validates that `url` is an `http:` or `https:` URL whose normalized `URL.href`
  * matches either `dataSource.getPersonUrl(personId)` or one of
@@ -54,10 +83,7 @@ export async function validateAndOpenPersonLink(
     return { opened: false, reason: 'rejected' };
   }
 
-  const openFn: WindowOpener =
-    opener ??
-    ((href) =>
-      typeof window !== 'undefined' ? window.open(href, '_blank', 'noopener,noreferrer') : null);
+  const openFn: WindowOpener = opener ?? defaultWindowOpener;
 
   const openedWindow = openFn(requestedHref);
   if (!openedWindow) {

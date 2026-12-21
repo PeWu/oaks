@@ -1,5 +1,17 @@
 # @oaksjs/devtools
 
+## 0.3.3
+
+### Patch Changes
+
+- Allow `oaks validate` (`validateBundleManifest`) to assemble and validate minimal source manifests cleanly.
+- Add UX/i18n/CSP parity warnings to `oaks pack` and `oaks validate`: `locales` ↔ `PLUGIN_README.<lang>.md` parity, literal `\n` escapes and line-aware >300-char checks in `CHANGELOG.md`, and `fetch('blob:...')` detection in bundled JS.
+- Add optional `allowedQueries` enforcement and `hostShortcuts` recording to `createMockPluginHost`, and add narrow-pane width presets (`320px`, `360px`, `420px`, `100%`) plus full ARIA tab semantics to `oaks dev`.
+- Updated dependencies
+  - @oaksjs/plugin@0.1.7
+  - @oaksjs/shell@0.2.5
+  - @oaksjs/datasource@0.2.6
+
 ## 0.3.2
 
 ### Patch Changes

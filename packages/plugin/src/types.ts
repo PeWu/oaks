@@ -591,6 +591,7 @@ export interface ReadyPayload {
 export type ErrorCode =
   | 'CANCELLED'
   | 'NOT_FOUND'
+  | 'PRIVATE_PROFILE'
   | 'RATE_LIMITED'
   | 'TIMEOUT'
   | 'INVALID_PARAMS'
@@ -598,6 +599,16 @@ export type ErrorCode =
   | 'NETWORK_ERROR'
   | 'FORBIDDEN'
   | 'INTERNAL_ERROR';
+
+/** Host-level keyboard shortcut forwarded from a sandboxed plugin iframe to the shell. */
+export interface HostShortcutEvent {
+  key: string;
+  code?: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
+}
 
 /** Structured error payload carried inside failed `RpcResult` envelopes. */
 export interface ProtocolError {
@@ -660,6 +671,11 @@ export type PluginToShellNotification =
       kind: 'notification';
       method: 'fatalError';
       params: { message: string; stack?: string; source?: string };
+    }
+  | {
+      kind: 'notification';
+      method: 'hostShortcut';
+      params: HostShortcutEvent;
     };
 
 /** Any `MessagePort` wire message sent from shell → plugin. */

@@ -135,6 +135,18 @@ function resolveBuildFlags(options: BundleBuildOptions): {
   return { entryPath, legalComments, jsx: options.jsx, sourcemap, warnings };
 }
 
+const FETCH_BLOB_RE = /\bfetch\s*\(\s*['"`]blob:/i;
+
+function checkBundleAntiPatterns(bundleText: string): string[] {
+  const warnings: string[] = [];
+  if (FETCH_BLOB_RE.test(bundleText)) {
+    warnings.push(
+      `Bundle appears to call fetch('blob:...') which is blocked under OAKS's zero-egress CSP; use blobUrlToDataUrl() from @oaksjs/plugin/helpers instead.`,
+    );
+  }
+  return warnings;
+}
+
 /**
  * Bundles a plugin completely in memory (zero disk writes) — used by `oaks dev`
  * so live dev sessions never mutate `manifest.json` or clobber `dist/plugin.js`.
@@ -173,6 +185,7 @@ export async function buildPluginBundleInMemory(
       `Bundle size (${bundleBytes.byteLength} bytes) exceeds the 3 MB OAKS registry budget (${MAX_REGISTRY_BUNDLE_BYTES} bytes).`,
     );
   }
+  warnings.push(...checkBundleAntiPatterns(outFile.text));
 
   return {
     entryPath,
@@ -294,6 +307,7 @@ export async function packPlugin(options: PackPluginOptions): Promise<PackPlugin
       `Bundle size (${bundleBytes.byteLength} bytes) exceeds the 3 MB OAKS registry budget (${MAX_REGISTRY_BUNDLE_BYTES} bytes).`,
     );
   }
+  warnings.push(...checkBundleAntiPatterns(bundleBytes.toString('utf8')));
 
   let validatedManifest: PluginManifest | undefined;
   let resolvedManifestPath: string | undefined;
@@ -357,7 +371,7 @@ export interface ValidateBundleOptions {
   allowLocalHttp?: boolean;
 }
 
-/** Validates `manifest.json` against the OAKS v1 schema and verifies its `sha256` against the local bundle bytes. */
+/** Validates `manifest.json` (source or assembled) against the OAKS v1 schema and verifies its `sha256` against the local bundle bytes. */
 export async function validateBundleManifest(
   options: ValidateBundleOptions = {},
 ): Promise<PackPluginResult> {
@@ -366,23 +380,24 @@ export async function validateBundleManifest(
   if (!fs.existsSync(manifestPath)) {
     throw new Error(`Manifest file not found: ${manifestPath}`);
   }
-  const rawManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
-  const validation = validatePluginManifest(rawManifest, {
-    allowLocalHttpNetworkAccess: Boolean(options.allowLocalHttp),
-  });
-  if (!validation.valid || !validation.manifest) {
-    throw new Error(`Manifest validation failed:\n- ${validation.errors.join('\n- ')}`);
+  const rawParsed: unknown = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+    throw new Error(`Manifest must be a JSON object: ${manifestPath}`);
   }
+  const rawManifest = rawParsed as Record<string, unknown>;
 
   let outPath: string;
   if (options.bundle) {
     outPath = path.resolve(cwd, options.bundle);
-  } else if (/^https?:\/\//i.test(validation.manifest.bundleUrl)) {
-    throw new Error(
-      `Manifest bundleUrl is remote (${validation.manifest.bundleUrl}); pass --bundle <local-file> to verify locally.`,
-    );
+  } else if (typeof rawManifest.bundleUrl === 'string' && rawManifest.bundleUrl.trim()) {
+    if (/^https?:\/\//i.test(rawManifest.bundleUrl)) {
+      throw new Error(
+        `Manifest bundleUrl is remote (${rawManifest.bundleUrl}); pass --bundle <local-file> to verify locally.`,
+      );
+    }
+    outPath = path.resolve(path.dirname(manifestPath), rawManifest.bundleUrl);
   } else {
-    outPath = path.resolve(path.dirname(manifestPath), validation.manifest.bundleUrl);
+    outPath = path.resolve(cwd, 'dist/plugin.js');
   }
 
   return packPlugin({

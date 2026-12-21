@@ -31,12 +31,27 @@ export function parseChangelogMarkdown(markdown: string): ParsedChangelogResult 
   const rawEntries: PluginChangelogEntry[] = [];
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
 
-  let current: { version: string; date?: string; changes: string[] } | null = null;
+  let current: { version: string; date?: string; changes: string[]; changeLines: number[] } | null =
+    null;
   let inCodeFence = false;
 
   const flushCurrent = () => {
     if (!current) return;
     if (current.changes.length > 0) {
+      for (let idx = 0; idx < current.changes.length; idx++) {
+        const item = current.changes[idx]!;
+        const lineNum = current.changeLines[idx] ?? 1;
+        if (item.includes('\\n')) {
+          warnings.push(
+            `CHANGELOG.md line ${lineNum} (${current.version}): bullet contains literal "\\n" escape; use separate bullet items instead.`,
+          );
+        }
+        if (item.length > 300) {
+          warnings.push(
+            `CHANGELOG.md line ${lineNum} (${current.version}): bullet is ${item.length} characters (max 300 in OAKS manifest schema).`,
+          );
+        }
+      }
       let changes = current.changes;
       if (changes.length > MAX_CHANGELOG_ITEMS) {
         warnings.push(
@@ -53,7 +68,9 @@ export function parseChangelogMarkdown(markdown: string): ParsedChangelogResult 
     current = null;
   };
 
-  for (const rawLine of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i]!;
+    const lineNum = i + 1;
     const trimmed = rawLine.trim();
 
     if (/^```/.test(trimmed)) {
@@ -79,6 +96,7 @@ export function parseChangelogMarkdown(markdown: string): ParsedChangelogResult 
           version: parsedHeading.version,
           ...(parsedHeading.date ? { date: parsedHeading.date } : {}),
           changes: [],
+          changeLines: [],
         };
       }
       continue;
@@ -97,6 +115,7 @@ export function parseChangelogMarkdown(markdown: string): ParsedChangelogResult 
       const item = bulletMatch[1]!.trim();
       if (item.length > 0) {
         current.changes.push(item);
+        current.changeLines.push(lineNum);
       }
       continue;
     }
@@ -426,6 +445,30 @@ export function assembleManifest(options: AssembleManifestOptions): AssembleMani
         readme: text,
       },
     };
+  }
+
+  // Warn when a locale is declared in manifest.locales without a localized README while base readme exists
+  if (
+    typeof merged.readme === 'string' &&
+    merged.readme.length > 0 &&
+    merged.locales &&
+    typeof merged.locales === 'object' &&
+    !Array.isArray(merged.locales)
+  ) {
+    for (const [lang, entry] of Object.entries(
+      merged.locales as Record<string, Record<string, unknown>>,
+    )) {
+      if (
+        entry &&
+        typeof entry === 'object' &&
+        !Array.isArray(entry) &&
+        (typeof entry.readme !== 'string' || !entry.readme.trim())
+      ) {
+        warnings.push(
+          `Locale "${lang}" is declared in manifest.locales but has no localized README (add PLUGIN_README.${lang}.md or locales.${lang}.readme).`,
+        );
+      }
+    }
   }
 
   // changelog: explicit --changelog overrides inline; otherwise auto-discover sibling CHANGELOG.md

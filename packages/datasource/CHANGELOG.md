@@ -1,5 +1,16 @@
 # @oaksjs/datasource
 
+## 0.2.6
+
+### Patch Changes
+
+- Leave unnamed GEDCOM individuals with `name: ''` in `GedcomDataSource` search candidates instead of substituting raw xref IDs, and skip unnamed isolated stubs in `getDefaultRootPersonId()`.
+- Surface `PRIVATE_PROFILE` and `NOT_FOUND` errors for redacted/invalid roots in `WikiTreeDataSource` queries and populate `scope.truncated` accurately so complete small neighborhoods are not flagged as partial.
+- Add a default 30s fetch timeout (`timeoutMs`) and HTML-response guard (`Content-Type` + buffer sniff) to `loadGedcomFromUrl()`.
+- Updated dependencies
+  - @oaksjs/plugin@0.1.7
+  - @oaksjs/shell@0.2.5
+
 ## 0.2.5
 
 ### Patch Changes

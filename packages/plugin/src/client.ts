@@ -22,6 +22,7 @@ import {
   type SettingsSchema,
   type SettingsValues,
   type ShellToPluginMessage,
+  type ShellToPluginNotification,
   type SubgraphResponse,
   type ThemeMode,
 } from './types.js';
@@ -146,6 +147,7 @@ export function createPlugin<F extends DataFormat = DataFormat>(
   const activeExports = new Map<string, AbortController>();
   const trackedObjectUrls = new Set<string>();
   let windowMessageListener: ((ev: MessageEvent) => void) | null = null;
+  let windowKeydownListener: ((ev: KeyboardEvent) => void) | null = null;
 
   const post = (msg: PluginToShellMessage, transfer?: Transferable[]) => {
     if (!port || destroyed) return;
@@ -252,6 +254,62 @@ export function createPlugin<F extends DataFormat = DataFormat>(
   });
 
   let ctx: OaksPluginContext<F> | null = null;
+  let initCompleted = false;
+  const queuedNotifications: ShellToPluginNotification[] = [];
+  let notificationChain: Promise<void> = Promise.resolve();
+
+  const dispatchStateNotification = async (msg: ShellToPluginNotification) => {
+    if (destroyed) return;
+    try {
+      switch (msg.method) {
+        case 'setRootPerson': {
+          if (currentInit) currentInit = { ...currentInit, rootPersonId: msg.params.personId };
+          if (ctx && callbacks.onRootPersonChange) {
+            await callbacks.onRootPersonChange(msg.params.personId, ctx);
+          }
+          break;
+        }
+        case 'setSelectedPerson': {
+          if (currentInit) {
+            currentInit = { ...currentInit, selectedPersonId: msg.params.personId };
+          }
+          if (ctx && callbacks.onSelectedPersonChange) {
+            await callbacks.onSelectedPersonChange(msg.params.personId, ctx);
+          }
+          break;
+        }
+        case 'setSettings': {
+          if (currentInit) currentInit = { ...currentInit, settings: msg.params.settings };
+          if (ctx && callbacks.onSettingsChange) {
+            await callbacks.onSettingsChange(msg.params.settings, ctx);
+          }
+          break;
+        }
+        case 'setLocale': {
+          if (currentInit) currentInit = { ...currentInit, locale: msg.params.locale };
+          if (ctx && callbacks.onLocaleChange) {
+            await callbacks.onLocaleChange(msg.params.locale, ctx);
+          }
+          break;
+        }
+        case 'setTheme': {
+          if (currentInit) currentInit = { ...currentInit, theme: msg.params.theme };
+          if (ctx && callbacks.onThemeChange) {
+            await callbacks.onThemeChange(msg.params.theme, ctx);
+          }
+          break;
+        }
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const stack = err instanceof Error ? err.stack : undefined;
+      notify({ kind: 'notification', method: 'fatalError', params: { message, stack } });
+    }
+  };
+
+  const enqueueStateNotification = (msg: ShellToPluginNotification) => {
+    notificationChain = notificationChain.then(() => dispatchStateNotification(msg));
+  };
 
   const handleMessage = async (ev: MessageEvent<ShellToPluginMessage>) => {
     if (destroyed) return;
@@ -357,65 +415,39 @@ export function createPlugin<F extends DataFormat = DataFormat>(
     }
 
     if (msg.kind === 'notification') {
-      try {
-        switch (msg.method) {
-          case 'init': {
-            currentInit = msg.params;
-            ctx = makeContext(msg.params);
-            const ready = await callbacks.onInit(msg.params, ctx);
-            notify({ kind: 'notification', method: 'ready', params: ready });
-            break;
-          }
-          case 'setRootPerson': {
-            if (currentInit) currentInit = { ...currentInit, rootPersonId: msg.params.personId };
-            if (ctx && callbacks.onRootPersonChange) {
-              await callbacks.onRootPersonChange(msg.params.personId, ctx);
-            }
-            break;
-          }
-          case 'setSelectedPerson': {
-            if (currentInit) {
-              currentInit = { ...currentInit, selectedPersonId: msg.params.personId };
-            }
-            if (ctx && callbacks.onSelectedPersonChange) {
-              await callbacks.onSelectedPersonChange(msg.params.personId, ctx);
-            }
-            break;
-          }
-          case 'setSettings': {
-            if (currentInit) currentInit = { ...currentInit, settings: msg.params.settings };
-            if (ctx && callbacks.onSettingsChange) {
-              await callbacks.onSettingsChange(msg.params.settings, ctx);
-            }
-            break;
-          }
-          case 'setLocale': {
-            if (currentInit) currentInit = { ...currentInit, locale: msg.params.locale };
-            if (ctx && callbacks.onLocaleChange) {
-              await callbacks.onLocaleChange(msg.params.locale, ctx);
-            }
-            break;
-          }
-          case 'setTheme': {
-            if (currentInit) currentInit = { ...currentInit, theme: msg.params.theme };
-            if (ctx && callbacks.onThemeChange) {
-              await callbacks.onThemeChange(msg.params.theme, ctx);
-            }
-            break;
-          }
-          case 'cancelRequest': {
-            const exportAbort = activeExports.get(msg.params.requestId);
-            if (exportAbort) {
-              exportAbort.abort();
-              activeExports.delete(msg.params.requestId);
-            }
-            break;
-          }
+      if (msg.method === 'cancelRequest') {
+        const exportAbort = activeExports.get(msg.params.requestId);
+        if (exportAbort) {
+          exportAbort.abort();
+          activeExports.delete(msg.params.requestId);
         }
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        const stack = err instanceof Error ? err.stack : undefined;
-        notify({ kind: 'notification', method: 'fatalError', params: { message, stack } });
+        return;
+      }
+
+      if (msg.method === 'init') {
+        try {
+          currentInit = msg.params;
+          ctx = makeContext(msg.params);
+          const ready = await callbacks.onInit(msg.params, ctx);
+          if (destroyed) return;
+          notify({ kind: 'notification', method: 'ready', params: ready });
+          initCompleted = true;
+          const queued = queuedNotifications.splice(0);
+          for (const queuedMsg of queued) {
+            enqueueStateNotification(queuedMsg);
+          }
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          const stack = err instanceof Error ? err.stack : undefined;
+          notify({ kind: 'notification', method: 'fatalError', params: { message, stack } });
+        }
+        return;
+      }
+
+      if (!initCompleted) {
+        queuedNotifications.push(msg);
+      } else {
+        enqueueStateNotification(msg);
       }
     }
   };
@@ -473,14 +505,70 @@ export function createPlugin<F extends DataFormat = DataFormat>(
     }
   }
 
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    windowKeydownListener = (e: KeyboardEvent) => {
+      if (destroyed || !port || e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName?.toUpperCase();
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable ||
+          target.closest?.('[contenteditable=""], [contenteditable="true"]')
+        ) {
+          return;
+        }
+      }
+
+      const isEscape = e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey;
+      const isSlash = e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey;
+      const isCmdOrCtrlK =
+        (e.key === 'k' || e.key === 'K') && (e.metaKey || e.ctrlKey) && !e.altKey;
+      const isAltPane =
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        (e.key === '1' ||
+          e.key === '2' ||
+          e.key === '3' ||
+          e.code === 'Digit1' ||
+          e.code === 'Digit2' ||
+          e.code === 'Digit3');
+
+      if (!isEscape && !isSlash && !isCmdOrCtrlK && !isAltPane) return;
+
+      e.preventDefault();
+      notify({
+        kind: 'notification',
+        method: 'hostShortcut',
+        params: {
+          key: e.key,
+          ...(e.code ? { code: e.code } : {}),
+          ...(e.ctrlKey ? { ctrlKey: true } : {}),
+          ...(e.metaKey ? { metaKey: true } : {}),
+          ...(e.altKey ? { altKey: true } : {}),
+          ...(e.shiftKey ? { shiftKey: true } : {}),
+        },
+      });
+    };
+    window.addEventListener('keydown', windowKeydownListener);
+  }
+
   return {
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      queuedNotifications.length = 0;
       if (typeof window !== 'undefined') {
         if (windowMessageListener) {
           window.removeEventListener('message', windowMessageListener);
           windowMessageListener = null;
+        }
+        if (windowKeydownListener) {
+          window.removeEventListener('keydown', windowKeydownListener);
+          windowKeydownListener = null;
         }
         if (Array.isArray(window.__OAKS_PORT_CALLBACKS__)) {
           const idx = window.__OAKS_PORT_CALLBACKS__.indexOf(attachPort);

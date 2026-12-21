@@ -10,6 +10,7 @@ import {
   type GetDescendantsParams,
   type GetMediaParams,
   type GetPeopleParams,
+  type HostShortcutEvent,
   type HubData,
   type InitPayload,
   type MediaResponse,
@@ -17,6 +18,7 @@ import {
   type PluginState,
   type PluginToShellMessage,
   type ProtocolError,
+  type QueryCapability,
   type ReadyPayload,
   type SettingsSchema,
   type SettingsValues,
@@ -43,6 +45,8 @@ export interface MockPluginHostOptions<F extends DataFormat = 'simple'> {
   defaultComplete?: boolean;
   /** Default `sourceInfo` in `init`. */
   sourceInfo?: Partial<InitPayload['sourceInfo']>;
+  /** Optional allowlist mirroring `manifest.capabilities.queries`; undeclared query RPCs fail with `FORBIDDEN`. */
+  allowedQueries?: readonly QueryCapability[];
   onGetPeople?: (
     params: GetPeopleParams,
     signal: AbortSignal,
@@ -83,6 +87,8 @@ export interface MockPluginHost<F extends DataFormat = 'simple'> {
   readonly settingsSchemas: SettingsSchema[];
   /** Recorded `fatalError` notifications from the plugin. */
   readonly fatalErrors: Array<{ message: string; stack?: string }>;
+  /** Recorded `hostShortcut` notifications forwarded from the plugin. */
+  readonly hostShortcuts: HostShortcutEvent[];
   /** Recorded `cancelRequest` IDs sent by the plugin. */
   readonly cancelledRequestIds: string[];
 
@@ -164,7 +170,11 @@ export function createMockPluginHost<F extends DataFormat = 'simple'>(
   const pluginStates: PluginState[] = [];
   const settingsSchemas: SettingsSchema[] = [];
   const fatalErrors: Array<{ message: string; stack?: string }> = [];
+  const hostShortcuts: HostShortcutEvent[] = [];
   const cancelledRequestIds: string[] = [];
+  const allowedQueriesSet: ReadonlySet<QueryCapability> | null = options.allowedQueries
+    ? new Set(options.allowedQueries)
+    : null;
 
   const activeAborts = new Map<string, AbortController>();
   const pendingExports = new Map<
@@ -235,6 +245,9 @@ export function createMockPluginHost<F extends DataFormat = 'simple'>(
             w.reject(new Error(`Plugin fatalError during init: ${msg.params.message}`));
           }
           break;
+        case 'hostShortcut':
+          hostShortcuts.push(msg.params);
+          break;
         case 'cancelRequest': {
           cancelledRequestIds.push(msg.params.requestId);
           const ctrl = activeAborts.get(msg.params.requestId);
@@ -262,6 +275,27 @@ export function createMockPluginHost<F extends DataFormat = 'simple'>(
 
     if (msg.kind === 'request') {
       queries.push({ method: msg.method, params: msg.params, requestId: msg.requestId });
+      if (
+        allowedQueriesSet &&
+        (msg.method === 'getPeople' ||
+          msg.method === 'getAncestors' ||
+          msg.method === 'getDescendants' ||
+          msg.method === 'getAll') &&
+        !allowedQueriesSet.has(msg.method)
+      ) {
+        post({
+          kind: 'response',
+          requestId: msg.requestId,
+          payload: {
+            ok: false,
+            error: {
+              code: 'FORBIDDEN',
+              message: `Query method "${msg.method}" is not declared in allowedQueries`,
+            },
+          },
+        });
+        return;
+      }
       const ctrl = new AbortController();
       activeAborts.set(msg.requestId, ctrl);
 
@@ -336,6 +370,7 @@ export function createMockPluginHost<F extends DataFormat = 'simple'>(
     pluginStates,
     settingsSchemas,
     fatalErrors,
+    hostShortcuts,
     cancelledRequestIds,
 
     async waitForBooted() {

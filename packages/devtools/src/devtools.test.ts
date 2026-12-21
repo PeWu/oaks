@@ -521,4 +521,65 @@ describe('@oaksjs/devtools Dev Shell server', () => {
       },
     });
   });
+
+  it('validates minimal source manifests and emits UX/i18n/CSP parity warnings', async () => {
+    const dir = makeTempDir('oaks-validate-source-');
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'src', 'index.ts'),
+      `console.log(fetch('blob:https://example.test/123'));\n`,
+    );
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'src-plugin', version: '0.1.0', license: 'MIT' }),
+    );
+    fs.writeFileSync(path.join(dir, 'PLUGIN_README.md'), 'Base English README.\n');
+    fs.writeFileSync(
+      path.join(dir, 'CHANGELOG.md'),
+      `## [0.1.0] - 2026-12-21\n- Bullet with literal \\n escape\n`,
+    );
+    const overLong = parseChangelogMarkdown(
+      `## [0.1.0] - 2026-12-21\n- Short item\n- ${'x'.repeat(310)}\n`,
+    );
+    expect(overLong.warnings.some((w) => /line 3.*310 characters/.test(w))).toBe(true);
+    fs.writeFileSync(
+      path.join(dir, 'manifest.json'),
+      JSON.stringify(
+        {
+          id: 'src-validate-plugin',
+          title: 'Source Validate Plugin',
+          description: 'Tests source manifest validation and warnings.',
+          author: 'Test',
+          protocolVersion: '1',
+          networkAccess: [],
+          supportedFormats: ['simple'],
+          capabilities: { queries: ['getAll'] },
+          locales: {
+            pl: { title: 'Polska wtyczka' },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+
+    const packed = await packPlugin({
+      cwd: dir,
+      out: 'dist/plugin.js',
+      manifest: 'manifest.json',
+      manifestOut: 'dist/manifest.json',
+    });
+    expect(packed.warnings.some((w) => /fetch\('blob:/i.test(w))).toBe(true);
+    expect(packed.warnings.some((w) => /PLUGIN_README\.pl\.md/.test(w))).toBe(true);
+    expect(packed.warnings.some((w) => /literal "\\n"/.test(w))).toBe(true);
+
+    // validateBundleManifest works directly on the minimal source manifest (no sha256/bundleUrl)
+    const validated = await validateBundleManifest({
+      cwd: dir,
+      manifest: 'manifest.json',
+      bundle: 'dist/plugin.js',
+    });
+    expect(validated.sha256).toBe(packed.sha256);
+    expect(validated.warnings.some((w) => /PLUGIN_README\.pl\.md/.test(w))).toBe(true);
+  });
 });

@@ -1,4 +1,5 @@
 import { isValidNetworkOriginWithOptions } from '@oaksjs/plugin/manifest';
+import type { ThemeMode } from '@oaksjs/plugin/types';
 
 /** Parameters for generating a plugin iframe's Content Security Policy (`buildPluginCsp`). */
 export interface BuildCspOptions {
@@ -84,6 +85,10 @@ export interface BuildSrcdocOptions {
   bootstrapToken: string;
   csp: string;
   title?: string;
+  /** Initial UI theme applied immediately on `<html>` to avoid dark-mode white flash before JS boots. */
+  theme?: ThemeMode;
+  /** Initial BCP-47 locale tag applied to `<html lang="...">`. */
+  locale?: string;
 }
 
 /**
@@ -97,7 +102,16 @@ export interface BuildSrcdocOptions {
  *   (avoiding `</script>` HTML parser breakout and `'unsafe-inline'`).
  */
 export function buildSrcdocHtml(options: BuildSrcdocOptions): string {
-  const { nonce, bootstrapToken, csp, title = 'OAKS Plugin' } = options;
+  const { nonce, bootstrapToken, csp, title = 'OAKS Plugin', theme, locale } = options;
+  const resolvedTheme: ThemeMode = theme === 'dark' ? 'dark' : 'light';
+  const htmlAttrs = [
+    locale ? `lang="${escapeHtmlAttr(locale)}"` : '',
+    theme ? `data-theme="${resolvedTheme}"` : '',
+    theme ? `style="color-scheme:${resolvedTheme}"` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const htmlOpenTag = htmlAttrs ? `<html ${htmlAttrs}>` : '<html>';
 
   const bootstrapScript = `(function(){
   'use strict';
@@ -180,13 +194,13 @@ export function buildSrcdocHtml(options: BuildSrcdocOptions): string {
 })();`;
 
   return `<!DOCTYPE html>
-<html>
+${htmlOpenTag}
 <head>
 <meta http-equiv="Content-Security-Policy" content="${escapeHtmlAttr(csp)}">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtmlAttr(title)}</title>
-<style>:root{color-scheme:light;--oaks-bg:#ffffff;--oaks-canvas:#f8fafc;--oaks-surface:rgba(255,255,255,0.94);--oaks-surface-solid:#f8fafc;--oaks-surface-hover:#f1f5f9;--oaks-text:#0f172a;--oaks-text-muted:#64748b;--oaks-border:#e2e8f0;--oaks-border-strong:#cbd5e1;--oaks-accent:#2563eb;--oaks-accent-soft:rgba(37,99,235,0.14);--oaks-accent-text:#1d4ed8;--oaks-shadow:0 2px 12px rgba(15,23,42,0.1);--oaks-warn-bg:#fffbeb;--oaks-warn-border:#f59e0b;--oaks-warn-text:#92400e;--oaks-info-bg:#eff6ff;--oaks-info-border:#bfdbfe;--oaks-info-text:#1e40af;--oaks-radius:8px;}[data-theme="dark"]{color-scheme:dark;--oaks-bg:#0f172a;--oaks-canvas:#0f172a;--oaks-surface:rgba(30,41,59,0.94);--oaks-surface-solid:#1e293b;--oaks-surface-hover:#334155;--oaks-text:#f1f5f9;--oaks-text-muted:#94a3b8;--oaks-border:#334155;--oaks-border-strong:#475569;--oaks-accent:#60a5fa;--oaks-accent-soft:rgba(96,165,250,0.2);--oaks-accent-text:#93c5fd;--oaks-shadow:0 2px 14px rgba(0,0,0,0.45);--oaks-warn-bg:#292014;--oaks-warn-border:#d97706;--oaks-warn-text:#fcd34d;--oaks-info-bg:#172554;--oaks-info-border:#1d4ed8;--oaks-info-text:#bfdbfe;}html,body,#app{margin:0;padding:0;width:100%;height:100%;box-sizing:border-box;font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:var(--oaks-bg);color:var(--oaks-text);}</style>
+<style>:root{color-scheme:light;--oaks-bg:#ffffff;--oaks-canvas:#f8fafc;--oaks-surface:rgba(255,255,255,0.94);--oaks-surface-solid:#f8fafc;--oaks-surface-hover:#f1f5f9;--oaks-text:#0f172a;--oaks-text-secondary:#334155;--oaks-text-muted:#475569;--oaks-border:#e2e8f0;--oaks-border-strong:#cbd5e1;--oaks-accent:#2563eb;--oaks-accent-soft:rgba(37,99,235,0.14);--oaks-accent-text:#1d4ed8;--oaks-shadow:0 2px 12px rgba(15,23,42,0.1);--oaks-warn-bg:#fffbeb;--oaks-warn-border:#f59e0b;--oaks-warn-text:#92400e;--oaks-error-bg:#fef2f2;--oaks-error-border:#fca5a5;--oaks-error-text:#991b1b;--oaks-info-bg:#eff6ff;--oaks-info-border:#bfdbfe;--oaks-info-text:#1e40af;--oaks-radius:8px;}[data-theme="dark"]{color-scheme:dark;--oaks-bg:#0f172a;--oaks-canvas:#0f172a;--oaks-surface:rgba(30,41,59,0.94);--oaks-surface-solid:#1e293b;--oaks-surface-hover:#334155;--oaks-text:#f1f5f9;--oaks-text-secondary:#cbd5e1;--oaks-text-muted:#94a3b8;--oaks-border:#334155;--oaks-border-strong:#475569;--oaks-accent:#60a5fa;--oaks-accent-soft:rgba(96,165,250,0.2);--oaks-accent-text:#93c5fd;--oaks-shadow:0 2px 14px rgba(0,0,0,0.45);--oaks-warn-bg:#292014;--oaks-warn-border:#d97706;--oaks-warn-text:#fcd34d;--oaks-error-bg:#450a0a;--oaks-error-border:#dc2626;--oaks-error-text:#fecaca;--oaks-info-bg:#172554;--oaks-info-border:#1d4ed8;--oaks-info-text:#bfdbfe;}html,body,#app{margin:0;padding:0;width:100%;height:100%;box-sizing:border-box;font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:var(--oaks-bg);color:var(--oaks-text);}</style>
 <script nonce="${escapeHtmlAttr(nonce)}">${bootstrapScript}</script>
 </head>
 <body><div id="app"></div></body>

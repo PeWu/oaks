@@ -1,5 +1,16 @@
 # @oaksjs/shell
 
+## 0.2.5
+
+### Patch Changes
+
+- Fix `validateAndOpenPersonLink` false `popup_blocked` in browsers by opening default links via a detached `<a target="_blank" rel="noopener noreferrer">` click (avoiding WHATWG `window.open(..., 'noopener')` always returning `null`) while preserving custom `windowOpener` hooks.
+- Eliminate dark-mode white iframe flash by accepting `theme` and `locale` in `buildSrcdocHtml()` and syncing the new `--oaks-text-secondary`, `--oaks-text-muted`, and `--oaks-error-*` tokens with `@oaksjs/plugin/helpers`.
+- Leave unnamed GEDCOM individuals with empty `full: ''` in `gedcomToHub()` and `PaneSession` instead of substituting raw xref IDs (`"I42"`).
+- Set localized `iframe.title` in `mountBundle` and `mountDevMode`, forward `hostShortcut` notifications to `PaneSessionCallbacks.onHostShortcut`, tear down the iframe on post-ready `fatalError`, avoid posting state notifications before `init` is sent during `booting`, classify `PRIVATE_PROFILE` in `classifyErrorCode`, and clean up `printIsolatedHtml` via `afterprint` with a 60s fallback and 800×600 hidden frame.
+- Updated dependencies
+  - @oaksjs/plugin@0.1.7
+
 ## 0.2.4
 
 ### Patch Changes

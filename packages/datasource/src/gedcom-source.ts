@@ -338,7 +338,7 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
         }
 
         const rawName = fullValue(nameEntry, this.isGedcom7);
-        const displayName = rawName.replace(/\//g, '').replace(/\s+/g, ' ').trim() || id;
+        const displayName = rawName.replace(/\//g, '').replace(/\s+/g, ' ').trim();
 
         // First-tag-wins for DATE/PLAC even if the first occurrence is empty
         let birthDateEntry: GedcomRecord | undefined;
@@ -490,8 +490,20 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
   }
 
   async getDefaultRootPersonId(): Promise<string | null> {
-    const first = this.persons.keys().next().value;
-    return first ?? null;
+    const first = this.persons.values().next().value;
+    if (!first) return null;
+    const isConnected = (p: IndexedPerson) => p.famc.length > 0 || p.fams.length > 0;
+    const hasName = (p: IndexedPerson) => p.searchCandidate.name.length > 0;
+    if (hasName(first) || isConnected(first)) {
+      return first.id;
+    }
+    for (const person of this.persons.values()) {
+      if (hasName(person) && isConnected(person)) return person.id;
+    }
+    for (const person of this.persons.values()) {
+      if (hasName(person) || isConnected(person)) return person.id;
+    }
+    return first.id;
   }
 
   private checkAborted(signal?: AbortSignal) {

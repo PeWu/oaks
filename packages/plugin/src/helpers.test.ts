@@ -18,8 +18,11 @@ import {
   isPartialSubgraph,
   mergeSettings,
   mergeSimpleData,
+  resolveOaksCssVariables,
   sanitizeCssColor,
   sanitizeSex,
+  validateSettingsSchema,
+  wrapPrintHtml,
   wrapSvgPrintHtml,
 } from './helpers.js';
 import type { SimpleData } from './types.js';
@@ -176,7 +179,11 @@ describe('@oaksjs/plugin/helpers', () => {
     expect(OAKS_THEME_CSS).toContain('.oaks-toolbar');
     expect(OAKS_THEME_CSS).toContain('.oaks-selection-pill');
     expect(OAKS_THEME_CSS).toContain('[data-theme="dark"] .oaks-pill-btn:hover');
-    expect(OAKS_THEME_CSS).toContain('@media (max-width: 420px)');
+    expect(OAKS_THEME_CSS).toContain('@media (max-width: 480px)');
+    expect(OAKS_THEME_CSS).toContain('--oaks-text-secondary:');
+    expect(OAKS_THEME_CSS).toContain('--oaks-text-muted: #475569;');
+    expect(OAKS_THEME_CSS).toContain('--oaks-error-bg:');
+    expect(OAKS_THEME_CSS).toContain('@media (pointer: coarse)');
     expect(OAKS_THEME_CSS).toContain('flex-wrap: wrap');
     expect(OAKS_THEME_CSS).toContain('.oaks-notice-inline');
   });
@@ -243,6 +250,112 @@ describe('@oaksjs/plugin/helpers', () => {
       isPartialSubgraph({ complete: false, scope: { truncated: true } }, { isEager: true }),
     ).toBe(true);
     expect(isPartialSubgraph({ complete: false }, { isEager: false })).toBe(true);
+    expect(
+      isPartialSubgraph({ complete: false, scope: { truncated: false } }, { isEager: false }),
+    ).toBe(false);
     expect(isPartialSubgraph({ complete: true }, { isEager: false })).toBe(false);
+  });
+
+  it('prevents invalid calendar day rollover, supports compact dates, ignores undefined in mergeSettings, and enhances isColorDark', () => {
+    // 31 FEB must not roll over into March
+    const febInvalid = formatSimpleDate({ year: 1900, month: 2, day: 31, qualifier: 'exact' });
+    expect(febInvalid).toContain('1900');
+    expect(febInvalid).not.toMatch(/mar/i);
+    expect(
+      formatSimpleDate(
+        { year: 1900, month: 2, day: 31, qualifier: 'exact' },
+        { monthStyle: 'numeric' },
+      ),
+    ).toBe('1900-02');
+
+    // compact date formatting
+    expect(
+      formatSimpleDate({ year: 1982, month: 5, day: 14, qualifier: 'about' }, { compact: true }),
+    ).toBe('~1982-05-14');
+    expect(formatSimpleDate({ year: 1900, qualifier: 'before' }, { compact: true })).toBe('<1900');
+
+    // mergeSettings ignores explicit undefined
+    expect(
+      mergeSettings(
+        { generations: 4, showDates: true },
+        { generations: undefined as unknown as number, showDates: false },
+      ),
+    ).toEqual({ generations: 4, showDates: false });
+
+    // Enhanced isColorDark: named colors, alpha, percentage rgb, hsl, fallbackDark
+    expect(isColorDark('navy')).toBe(true);
+    expect(isColorDark('white')).toBe(false);
+    expect(isColorDark('transparent', true)).toBe(true);
+    expect(isColorDark('rgba(0, 0, 0, 0.1)', false)).toBe(false);
+    expect(isColorDark('rgba(255, 255, 255, 0.1)', true)).toBe(true);
+    expect(isColorDark('rgb(10%, 10%, 10%)')).toBe(true);
+    expect(isColorDark('rgb(90%, 90%, 90%)')).toBe(false);
+    expect(isColorDark('hsl(220, 50%, 15%)')).toBe(true);
+    expect(isColorDark('hsl(60, 80%, 85%)')).toBe(false);
+    expect(isColorDark('var(--oaks-bg)', true)).toBe(true);
+  });
+
+  it('exports resolveOaksCssVariables, wrapPrintHtml, and validateSettingsSchema', () => {
+    const darkCss = resolveOaksCssVariables('dark');
+    expect(darkCss).toContain('--oaks-bg: #0f172a;');
+    expect(darkCss).toContain('--oaks-error-bg: #450a0a;');
+
+    const printHtml = wrapPrintHtml('<h1>Family Report</h1>', {
+      title: 'Report <1>',
+      locale: 'en',
+      orientation: 'landscape',
+      css: 'h1 { font-size: 18px; }',
+    });
+    expect(printHtml).toContain('lang="en"');
+    expect(printHtml).toContain('<title>Report &lt;1&gt;</title>');
+    expect(printHtml).toContain('size: landscape');
+    expect(printHtml).toContain('<h1>Family Report</h1>');
+    expect(printHtml).toContain('h1 { font-size: 18px; }');
+
+    expect(
+      validateSettingsSchema({
+        sections: [
+          {
+            id: 'layout',
+            title: 'Layout',
+            fields: [
+              { key: 'gens', type: 'number', label: 'Generations', min: 1, max: 10, default: 4 },
+              {
+                key: 'dir',
+                type: 'select',
+                label: 'Direction',
+                options: [
+                  { value: 'lr', label: 'Left to right' },
+                  { value: 'tb', label: 'Top to bottom' },
+                ],
+                default: 'lr',
+              },
+            ],
+          },
+        ],
+      }),
+    ).toEqual({ valid: true, errors: [] });
+
+    const invalid = validateSettingsSchema({
+      sections: [
+        {
+          id: 'dup',
+          title: 'A',
+          fields: [
+            { key: 'k', type: 'number', label: 'Bad', min: 10, max: 2, step: 0, default: 20 },
+            {
+              key: 'k',
+              type: 'select',
+              label: 'Bad select',
+              options: [{ value: 'a', label: 'A' }],
+              default: 'missing',
+            },
+          ],
+        },
+        { id: 'dup', title: '', fields: [] },
+      ],
+    });
+    expect(invalid.valid).toBe(false);
+    expect(invalid.errors.length).toBeGreaterThanOrEqual(5);
   });
 });

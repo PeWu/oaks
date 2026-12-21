@@ -140,6 +140,16 @@
           </select>
         </label>
 
+        <label class="inline-field" title="Test narrow-pane and mobile viewport widths">
+          <span>Width</span>
+          <select id="viewport-width-select">
+            <option value="100%" selected>100%</option>
+            <option value="420px">420px</option>
+            <option value="360px">360px</option>
+            <option value="320px">320px</option>
+          </select>
+        </label>
+
         <div id="export-buttons" class="btn-group"></div>
       </div>
     </header>
@@ -158,16 +168,59 @@
       </section>
 
       <aside class="inspector">
-        <nav class="tabs" role="tablist">
-          <button class="tab active" data-tab="protocol" role="tab">
+        <nav class="tabs" role="tablist" aria-label="Inspector tabs">
+          <button
+            id="tab-btn-protocol"
+            class="tab active"
+            data-tab="protocol"
+            role="tab"
+            aria-selected="true"
+            aria-controls="tab-protocol"
+            tabindex="0"
+          >
             Protocol <span id="protocol-count" class="count-badge">0</span>
           </button>
-          <button class="tab" data-tab="settings" role="tab">Settings</button>
-          <button class="tab" data-tab="state" role="tab">State &amp; Info</button>
-          <button class="tab" data-tab="exports" role="tab">Exports</button>
+          <button
+            id="tab-btn-settings"
+            class="tab"
+            data-tab="settings"
+            role="tab"
+            aria-selected="false"
+            aria-controls="tab-settings"
+            tabindex="-1"
+          >
+            Settings
+          </button>
+          <button
+            id="tab-btn-state"
+            class="tab"
+            data-tab="state"
+            role="tab"
+            aria-selected="false"
+            aria-controls="tab-state"
+            tabindex="-1"
+          >
+            State &amp; Info
+          </button>
+          <button
+            id="tab-btn-exports"
+            class="tab"
+            data-tab="exports"
+            role="tab"
+            aria-selected="false"
+            aria-controls="tab-exports"
+            tabindex="-1"
+          >
+            Exports
+          </button>
         </nav>
 
-        <div id="tab-protocol" class="tab-panel active">
+        <div
+          id="tab-protocol"
+          class="tab-panel active"
+          role="tabpanel"
+          aria-labelledby="tab-btn-protocol"
+        >
           <div class="panel-toolbar">
             <input
               id="protocol-filter"
@@ -182,7 +235,13 @@
 Select a message to inspect its payload.</pre>
         </div>
 
-        <div id="tab-settings" class="tab-panel">
+        <div
+          id="tab-settings"
+          class="tab-panel"
+          role="tabpanel"
+          aria-labelledby="tab-btn-settings"
+          hidden
+        >
           <div class="panel-toolbar">
             <span class="muted" style="flex: 1">Plugin settings</span>
             <button id="reset-settings-btn" class="btn">Reset Defaults</button>
@@ -194,14 +253,26 @@ Select a message to inspect its payload.</pre>
           <pre id="settings-json" class="json-viewer">{}</pre>
         </div>
 
-        <div id="tab-state" class="tab-panel">
+        <div
+          id="tab-state"
+          class="tab-panel"
+          role="tabpanel"
+          aria-labelledby="tab-btn-state"
+          hidden
+        >
           <h4 class="section-heading">Live Session State</h4>
           <pre id="state-json" class="json-viewer">{}</pre>
           <h4 class="section-heading">Manifest / Target</h4>
           <pre id="manifest-json" class="json-viewer">null</pre>
         </div>
 
-        <div id="tab-exports" class="tab-panel">
+        <div
+          id="tab-exports"
+          class="tab-panel"
+          role="tabpanel"
+          aria-labelledby="tab-btn-exports"
+          hidden
+        >
           <div id="export-preview" class="export-preview">
             <p class="muted">Click any export format button in the toolbar to test onExport().</p>
           </div>

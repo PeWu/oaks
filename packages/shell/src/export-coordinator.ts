@@ -82,6 +82,8 @@ export interface PrintHtmlOptions {
   keepMountedForTest?: boolean;
   /** Skip calling `contentWindow.print()` (e.g., headless browser verification). */
   skipPrintCall?: boolean;
+  /** Fallback cleanup timeout in ms if `afterprint` never fires. Defaults to 60,000 ms. */
+  cleanupTimeoutMs?: number;
 }
 
 /**
@@ -102,13 +104,23 @@ export function printIsolatedHtml(
     iframe.style.position = 'fixed';
     iframe.style.left = '-9999px';
     iframe.style.top = '-9999px';
-    iframe.style.width = '1px';
-    iframe.style.height = '1px';
+    iframe.style.width = '800px';
+    iframe.style.height = '600px';
     iframe.style.border = '0';
+    iframe.style.opacity = '0';
+    iframe.style.pointerEvents = 'none';
 
     const sanitizedDoc = buildPrintHtmlDocument(pluginHtml);
+    let cleanedUp = false;
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
     const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
       if (!options?.keepMountedForTest) {
         try {
           iframe.remove();
@@ -122,17 +134,29 @@ export function printIsolatedHtml(
       let printed = false;
       try {
         if (!options?.skipPrintCall && iframe.contentWindow) {
-          iframe.contentWindow.focus();
-          iframe.contentWindow.print();
+          const printWin = iframe.contentWindow;
+          const onAfterPrint = () => {
+            printWin.removeEventListener('afterprint', onAfterPrint);
+            window.removeEventListener('afterprint', onAfterPrint);
+            cleanup();
+          };
+          if (!options?.keepMountedForTest) {
+            printWin.addEventListener('afterprint', onAfterPrint, { once: true });
+            window.addEventListener('afterprint', onAfterPrint, { once: true });
+            const timeoutMs = options?.cleanupTimeoutMs ?? 60_000;
+            fallbackTimer = setTimeout(onAfterPrint, timeoutMs);
+          }
+          printWin.focus();
+          printWin.print();
           printed = true;
+        } else if (!options?.keepMountedForTest) {
+          const timeoutMs = options?.cleanupTimeoutMs ?? 60_000;
+          fallbackTimer = setTimeout(cleanup, timeoutMs);
         }
         resolve({ iframe, printed });
       } catch (err) {
+        cleanup();
         reject(err);
-      } finally {
-        if (!options?.keepMountedForTest) {
-          setTimeout(cleanup, 1000);
-        }
       }
     };
 

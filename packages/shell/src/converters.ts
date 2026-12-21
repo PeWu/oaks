@@ -741,7 +741,7 @@ export function gedcomToHub(data: GedcomData): HubData {
 
       const primaryName: HubName = nameNodes
         ? parseGedcomName(nameNodes[0]!, gedcom7)
-        : { full: id };
+        : { full: '' };
       let alternateNames: HubName[] | undefined;
       if (nameNodes && nameNodes.length > 1) {
         alternateNames = [];

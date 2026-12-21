@@ -46,6 +46,16 @@ describe('CSP & srcdoc builder', () => {
     expect(html.indexOf('<meta http-equiv="Content-Security-Policy"')).toBeLessThan(
       html.indexOf('<meta charset='),
     );
+
+    const darkHtml = buildSrcdocHtml({
+      nonce,
+      bootstrapToken: 'tok',
+      csp,
+      title: 'Dark Test',
+      theme: 'dark',
+      locale: 'pl',
+    });
+    expect(darkHtml).toContain('<html lang="pl" data-theme="dark" style="color-scheme:dark">');
   });
 
   it('relaxes only connect-src and img-src for valid networkAccess origins', () => {
@@ -610,6 +620,57 @@ describe('External link validation, MediaProxy LRU, RateLimiter & Hybrid Search'
     expect(
       await validateAndOpenPersonLink(ds, 'I1', 'https://example.org/profile/1', () => null),
     ).toMatchObject({ opened: false, reason: 'popup_blocked' });
+
+    // Default opener opens via <a target="_blank" rel="noopener noreferrer"> without false popup_blocked
+    const clicked: Array<{ href: string; target: string; rel: string }> = [];
+    const fakeAnchor = {
+      href: '',
+      target: '',
+      rel: '',
+      style: { display: '' },
+      click() {
+        clicked.push({ href: this.href, target: this.target, rel: this.rel });
+      },
+      remove() {},
+    };
+    const origDoc = globalThis.document;
+    (globalThis as unknown as { document: unknown }).document = {
+      createElement: () => fakeAnchor,
+      body: { appendChild: () => {} },
+    };
+    try {
+      const outcome = await validateAndOpenPersonLink(ds, 'I1', 'https://example.org/profile/1');
+      expect(outcome).toEqual({
+        opened: true,
+        normalizedUrl: 'https://example.org/profile/1',
+      });
+      expect(clicked).toEqual([
+        {
+          href: 'https://example.org/profile/1',
+          target: '_blank',
+          rel: 'noopener noreferrer',
+        },
+      ]);
+    } finally {
+      (globalThis as unknown as { document: unknown }).document = origDoc;
+    }
+  });
+
+  it('leaves unnamed GEDCOM individuals with empty full name instead of raw xref ID', () => {
+    const hub = gedcomToHub({
+      records: [
+        {
+          level: 0,
+          pointer: '@I42@',
+          tag: 'INDI',
+          data: '',
+          tree: [{ level: 1, pointer: '', tag: 'SEX', data: 'U', tree: [] }],
+        },
+      ],
+    });
+    expect(hub.people[0]?.primaryName.full).toBe('');
+    const simple = hubToSimple(hub);
+    expect(simple.individuals[0]?.name.full).toBe('');
   });
 
   it('evicts MediaProxy cache entries when exceeding maxBytes', async () => {

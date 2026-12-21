@@ -78,6 +78,7 @@ const cancelTestBtn = $<HTMLButtonElement>('cancel-test-btn');
 const switchSourceBtn = $<HTMLButtonElement>('switch-source-btn');
 const themeSelect = $<HTMLSelectElement>('theme-select');
 const localeSelect = $<HTMLSelectElement>('locale-select');
+const viewportWidthSelect = $<HTMLSelectElement>('viewport-width-select');
 const exportButtons = $<HTMLDivElement>('export-buttons');
 
 const metaFormat = $<HTMLSpanElement>('meta-format');
@@ -533,11 +534,16 @@ function renderExportButtons(formats: ExportFormat[]): void {
 }
 
 function switchTab(tabName: string): void {
-  document.querySelectorAll('.tab').forEach((el) => {
-    el.classList.toggle('active', el.getAttribute('data-tab') === tabName);
+  document.querySelectorAll<HTMLElement>('.tab').forEach((el) => {
+    const isActive = el.getAttribute('data-tab') === tabName;
+    el.classList.toggle('active', isActive);
+    el.setAttribute('aria-selected', String(isActive));
+    el.setAttribute('tabindex', isActive ? '0' : '-1');
   });
-  document.querySelectorAll('.tab-panel').forEach((el) => {
-    el.classList.toggle('active', el.id === `tab-${tabName}`);
+  document.querySelectorAll<HTMLElement>('.tab-panel').forEach((el) => {
+    const isActive = el.id === `tab-${tabName}`;
+    el.classList.toggle('active', isActive);
+    el.hidden = !isActive;
   });
 }
 
@@ -860,12 +866,34 @@ async function applyDatasetChange(): Promise<void> {
 }
 
 // Wire tabs
-document.querySelectorAll('.tab').forEach((tabEl) => {
+const tabElements = Array.from(document.querySelectorAll<HTMLElement>('.tab'));
+tabElements.forEach((tabEl, idx) => {
   tabEl.addEventListener('click', () => {
     const name = tabEl.getAttribute('data-tab');
     if (name) switchTab(name);
   });
+  tabEl.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    e.preventDefault();
+    const nextIdx =
+      e.key === 'ArrowRight'
+        ? (idx + 1) % tabElements.length
+        : (idx - 1 + tabElements.length) % tabElements.length;
+    const nextTab = tabElements[nextIdx];
+    const name = nextTab?.getAttribute('data-tab');
+    if (nextTab && name) {
+      switchTab(name);
+      nextTab.focus();
+    }
+  });
 });
+
+viewportWidthSelect.onchange = () => {
+  const width = viewportWidthSelect.value;
+  const isConstrained = width !== '100%';
+  paneContainer.style.width = width;
+  paneContainer.classList.toggle('pane-constrained', isConstrained);
+};
 
 modeSelect.onchange = () => {
   const nextMode = modeSelect.value as 'sandbox' | 'dev';

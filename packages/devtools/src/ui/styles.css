@@ -258,8 +258,15 @@ input[type='number'] {
 .pane-container {
   flex: 1;
   min-height: 0;
+  width: 100%;
   background: #ffffff;
   position: relative;
+}
+
+.pane-container.pane-constrained {
+  margin: 0 auto;
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
 }
 
 .pane-container.theme-dark {
