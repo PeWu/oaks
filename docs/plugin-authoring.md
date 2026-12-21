@@ -2,6 +2,7 @@
 
 This guide explains everything a developer or AI coding agent needs to build, develop, bundle, and test a standalone **OAKS v1** visualization plugin in its own project directory using `@oaksjs/plugin` and `@oaksjs/devtools` from npm.
 
+> **New to OAKS plugins?** Start with the step-by-step **[Plugin Tutorial](plugin-tutorial.md)** (create, develop, debug, and publish end-to-end).
 > **Minimal reference:** The OAKS repository includes a runnable starter at `examples/minimal-plugin/` (~70 lines of TypeScript, zero extra runtime dependencies).
 
 ---
