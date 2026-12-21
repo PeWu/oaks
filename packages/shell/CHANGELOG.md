@@ -1,5 +1,11 @@
 # @oaksjs/shell
 
+## 0.2.6
+
+### Patch Changes
+
+- Add pure-JS SHA-256 fallback in `sha256Hex()` when `crypto.subtle` is unavailable (enabling plugin SHA-256 verification on plain LAN HTTP self-hosted origins).
+
 ## 0.2.5
 
 ### Patch Changes
