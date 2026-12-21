@@ -66,13 +66,17 @@ describe('manifest validation', () => {
     expect(validatePluginManifest({ ...validManifest, extra: true }).valid).toBe(false);
   });
 
-  it('accepts optional README metadata (version, releaseDate, license, readme, screenshots, changelog)', () => {
+  it('accepts optional README metadata (version, releaseDate, license, readme, preview variants, screenshots, changelog)', () => {
     const res = validatePluginManifest({
       ...validManifest,
       version: '4.2.0',
       releaseDate: '2026-11-26',
       license: 'Apache-2.0',
       homepageUrl: 'https://example.org/tree-plugin/',
+      previewImage: './assets/preview.png',
+      previewImageDark: './assets/preview-dark.png',
+      previewIcon: './assets/preview-icon.png',
+      previewIconDark: 'https://example.com/preview-icon-dark.png',
       readme:
         'Interactive **Example** family tree visualization.\n\n- Supports hourglass and ancestor views.',
       screenshots: [
@@ -90,6 +94,22 @@ describe('manifest validation', () => {
     });
     expect(res.valid).toBe(true);
     expect(res.errors).toEqual([]);
+  });
+
+  it('rejects unsafe preview variant URLs', () => {
+    for (const field of [
+      'previewImage',
+      'previewImageDark',
+      'previewIcon',
+      'previewIconDark',
+    ] as const) {
+      expect(
+        validatePluginManifest({
+          ...validManifest,
+          [field]: 'javascript:alert(1)',
+        }).valid,
+      ).toBe(false);
+    }
   });
 
   it('rejects unsafe screenshot URLs and malformed releaseDate or changelog entries', () => {

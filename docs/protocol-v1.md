@@ -57,6 +57,9 @@ When a manifest is fetched from a URL (via `PluginBundleLoader.fetchManifest(man
 | `homepageUrl` | `string` (`https://...`) | Project homepage URL |
 | `repositoryUrl` | `string` (`https://...`) | Source repository URL |
 | `previewImage` | `string` | Thumbnail (`https://...`, relative path, or `data:image/...` URI). Shells MUST render inside `<img>` only (never `<object>`/`<iframe>`) |
+| `previewImageDark` | `string` | Optional dark-theme variant of `previewImage` (2:1 card thumbnail). Same URL/rendering rules as `previewImage` |
+| `previewIcon` | `string` | Optional square (1:1) detail-crop thumbnail for compact/collapsed rails. Same URL/rendering rules as `previewImage` |
+| `previewIconDark` | `string` | Optional dark-theme variant of `previewIcon`. Same URL/rendering rules as `previewImage` |
 | `readme` | `string` (1–8000 chars) | Markdown-formatted description (shells MUST render safely without raw HTML injection) |
 | `locales` | `Record<string, { title?: string; description?: string; readme?: string }>` (max 50) | Optional localized overrides for `title`, `description`, and `readme`, keyed by BCP-47 language tag (e.g. `"pl"`, `"pt-BR"`). Shells resolve exact match → base language → top-level defaults via `resolveLocalizedManifestMetadata` |
 | `screenshots` | `{ url: string; caption?: string }[]` (max 12) | Sample screenshots (`url` must be `https://...`, relative path, or `data:image/...`; `caption` max 160 chars) |

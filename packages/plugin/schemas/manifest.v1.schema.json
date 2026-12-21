@@ -71,6 +71,24 @@
       "pattern": "^(?:https://\\S+|data:image/.+|(?!(?://|[a-zA-Z][a-zA-Z0-9+.-]*:)).+)$",
       "description": "HTTPS URL, relative path, or data:image/ URI for a catalog preview thumbnail."
     },
+    "previewImageDark": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?:https://\\S+|data:image/.+|(?!(?://|[a-zA-Z][a-zA-Z0-9+.-]*:)).+)$",
+      "description": "Optional dark-theme variant of previewImage (2:1 card thumbnail)."
+    },
+    "previewIcon": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?:https://\\S+|data:image/.+|(?!(?://|[a-zA-Z][a-zA-Z0-9+.-]*:)).+)$",
+      "description": "Optional square (1:1) detail-crop thumbnail for compact/collapsed rails."
+    },
+    "previewIconDark": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?:https://\\S+|data:image/.+|(?!(?://|[a-zA-Z][a-zA-Z0-9+.-]*:)).+)$",
+      "description": "Optional dark-theme variant of previewIcon."
+    },
     "readme": {
       "type": "string",
       "minLength": 1,
