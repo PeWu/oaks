@@ -62,11 +62,12 @@ flowchart TB
 
 ## Documentation
 
-1. **[OAKS v1 Protocol Specification](docs/protocol-v1.md)** — Normative wire protocol, manifest schema, data models (`SimpleData`, `HubData`, `GedcomData`, `WikiTreeData`), exact traversal semantics, CSP/sandbox rules, and error codes.
-2. **[Plugin Authoring Guide](docs/plugin-authoring.md)** — How to build, develop with HMR, bundle, stamp SHA-256, and test an OAKS v1 visualization plugin.
-3. **[Shell & Embedding Guide](docs/shell-and-embedding.md)** — How to build a standalone OAKS shell or embed sandboxed OAKS plugins inside an existing web application (including implementing a custom `DataSource`).
-4. **[Testing Shells with Adversarial Plugins](docs/testing-shells.md)** — How shell developers test zero-egress CSP, `frame-src` self-navigation defense, sandbox isolation, `print-html` safety, SHA-256 enforcement, and boot timeouts.
-5. **[AI Coding Agent Prompts](docs/agent-prompts.md)** — Ready-to-use, tested prompts for having an AI coding agent create a new OAKS plugin, a new OAKS shell, or an embedded OAKS pane.
+1. **[Plugin Tutorial (Step-by-Step)](docs/plugin-tutorial.md)** — Hands-on walkthrough covering creating, developing, debugging, and publishing your first OAKS v1 plugin to GitHub Pages and `oaks-registry`.
+2. **[Plugin Authoring Guide](docs/plugin-authoring.md)** — Complete API reference, helpers, UX guidelines, bundling (`oaks pack`), and testing checklist for OAKS v1 visualization plugins.
+3. **[OAKS v1 Protocol Specification](docs/protocol-v1.md)** — Normative wire protocol, manifest schema, data models (`SimpleData`, `HubData`, `GedcomData`, `WikiTreeData`), exact traversal semantics, CSP/sandbox rules, and error codes.
+4. **[Shell & Embedding Guide](docs/shell-and-embedding.md)** — How to build a standalone OAKS shell or embed sandboxed OAKS plugins inside an existing web application (including implementing a custom `DataSource`).
+5. **[Testing Shells with Adversarial Plugins](docs/testing-shells.md)** — How shell developers test zero-egress CSP, `frame-src` self-navigation defense, sandbox isolation, `print-html` safety, SHA-256 enforcement, and boot timeouts.
+6. **[AI Coding Agent Prompts](docs/agent-prompts.md)** — Ready-to-use, tested prompts for having an AI coding agent create a new OAKS plugin, a new OAKS shell, or an embedded OAKS pane.
 
 ---
 

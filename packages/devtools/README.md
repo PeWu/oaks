@@ -18,6 +18,7 @@ npm install -D @oaksjs/devtools
 
 ## Documentation
 
+- [Plugin Tutorial (Step-by-Step)](https://github.com/PeWu/oaks/blob/main/docs/plugin-tutorial.md)
 - [Plugin Authoring Guide](https://github.com/PeWu/oaks/blob/main/docs/plugin-authoring.md)
 - [OAKS v1 Protocol Specification](https://github.com/PeWu/oaks/blob/main/docs/protocol-v1.md)
 
