@@ -882,3 +882,53 @@ describe('GEDCOM @ unescaping', () => {
     });
   });
 });
+
+describe('sha256Hex fallback (non-secure HTTP contexts)', () => {
+  it('matches NIST FIPS 180-4 vectors and Web Crypto output when crypto.subtle is unavailable', async () => {
+    const vectors: Array<[string, string]> = [
+      ['', 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'],
+      ['abc', 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'],
+      [
+        'abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq',
+        '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1',
+      ],
+      ['a'.repeat(55), await sha256Hex('a'.repeat(55))],
+      ['a'.repeat(56), await sha256Hex('a'.repeat(56))],
+      ['a'.repeat(64), await sha256Hex('a'.repeat(64))],
+      ['Zażółć gęślą jaźń 🌳', await sha256Hex('Zażółć gęślą jaźń 🌳')],
+    ];
+
+    const largeBytes = new Uint8Array(100_000);
+    for (let i = 0; i < largeBytes.length; i++) {
+      largeBytes[i] = (i * 31 + 17) & 0xff;
+    }
+    const expectedLarge = await sha256Hex(largeBytes);
+    const slicedView = largeBytes.subarray(13, 1037);
+    const expectedSlice = await sha256Hex(slicedView);
+
+    const originalCrypto = globalThis.crypto;
+    try {
+      Object.defineProperty(globalThis, 'crypto', {
+        configurable: true,
+        writable: true,
+        value: {
+          getRandomValues: originalCrypto.getRandomValues.bind(originalCrypto),
+          subtle: undefined,
+        },
+      });
+
+      for (const [input, expected] of vectors) {
+        expect(await sha256Hex(input)).toBe(expected);
+      }
+      expect(await sha256Hex(largeBytes)).toBe(expectedLarge);
+      expect(await sha256Hex(largeBytes.buffer)).toBe(expectedLarge);
+      expect(await sha256Hex(slicedView)).toBe(expectedSlice);
+    } finally {
+      Object.defineProperty(globalThis, 'crypto', {
+        configurable: true,
+        writable: true,
+        value: originalCrypto,
+      });
+    }
+  });
+});
