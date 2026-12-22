@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 jobs:
   build-and-test:
@@ -21,6 +22,24 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build:examples
+
+  installed-consumer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm exec oaks --help
+      # Test the installed CLI at its minimum Node version, without running pnpm there.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+      - run: node scripts/test-consumer.mjs
 
   security-matrix:
     runs-on: ubuntu-24.04

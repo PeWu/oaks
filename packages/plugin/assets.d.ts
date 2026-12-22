@@ -1,6 +1,6 @@
 /**
  * Optional ambient module declarations for assets bundled by `oaks pack` / `oaks-pack.mjs`.
- * Add `/// <reference types="@oaksjs/plugin/assets" />` or `import type {} from '@oaksjs/plugin/assets';`
+ * Add `/// <reference types="@oaksjs/plugin/assets" />`
  * so `tsc --noEmit` resolves `.css`, `.svg`, image, and font imports cleanly with zero bundler warnings.
  */
 declare module '*.css' {

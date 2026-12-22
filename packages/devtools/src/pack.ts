@@ -294,20 +294,7 @@ export async function packPlugin(options: PackPluginOptions): Promise<PackPlugin
     });
   }
 
-  if (!fs.existsSync(outPath)) {
-    throw new Error(`Bundle file not found: ${outPath}`);
-  }
-
-  const bundleBytes = fs.readFileSync(outPath);
-  const sha256 = crypto.createHash('sha256').update(bundleBytes).digest('hex');
-  const exceedsBudget = bundleBytes.byteLength > MAX_REGISTRY_BUNDLE_BYTES;
-
-  if (exceedsBudget) {
-    warnings.push(
-      `Bundle size (${bundleBytes.byteLength} bytes) exceeds the 3 MB OAKS registry budget (${MAX_REGISTRY_BUNDLE_BYTES} bytes).`,
-    );
-  }
-  warnings.push(...checkBundleAntiPatterns(bundleBytes.toString('utf8')));
+  const { bytes, sha256, exceedsBudget } = inspectBundle(outPath, warnings);
 
   let validatedManifest: PluginManifest | undefined;
   let resolvedManifestPath: string | undefined;
@@ -355,7 +342,7 @@ export async function packPlugin(options: PackPluginOptions): Promise<PackPlugin
     outPath,
     ...(resolvedManifestPath ? { manifestPath: resolvedManifestPath } : {}),
     ...(manifestOutPath ? { manifestOutPath } : {}),
-    bytes: bundleBytes.byteLength,
+    bytes,
     sha256,
     ...(validatedManifest ? { manifest: validatedManifest } : {}),
     exceedsBudget,
@@ -363,8 +350,29 @@ export async function packPlugin(options: PackPluginOptions): Promise<PackPlugin
   };
 }
 
+function inspectBundle(outPath: string, warnings: string[], enforceBudget = false) {
+  if (!fs.existsSync(outPath)) {
+    throw new Error(`Bundle file not found: ${outPath}`);
+  }
+
+  const bundleBytes = fs.readFileSync(outPath);
+  const sha256 = crypto.createHash('sha256').update(bundleBytes).digest('hex');
+  const exceedsBudget = bundleBytes.byteLength > MAX_REGISTRY_BUNDLE_BYTES;
+
+  if (exceedsBudget) {
+    const message = `Bundle size (${bundleBytes.byteLength} bytes) exceeds the 3 MB OAKS registry budget (${MAX_REGISTRY_BUNDLE_BYTES} bytes).`;
+    if (enforceBudget) throw new Error(message);
+    warnings.push(message);
+  }
+  warnings.push(...checkBundleAntiPatterns(bundleBytes.toString('utf8')));
+
+  return { bytes: bundleBytes.byteLength, sha256, exceedsBudget };
+}
+
 /** Options for validating a plugin `manifest.json` and bundle digest via `validateBundleManifest`. */
 export interface ValidateBundleOptions {
+  /** Source allows assembly; artifact validates raw JSON; registry also enforces size. */
+  mode?: 'source' | 'artifact' | 'registry';
   manifest?: string;
   bundle?: string;
   cwd?: string;
@@ -374,7 +382,7 @@ export interface ValidateBundleOptions {
 /** Validates `manifest.json` (source or assembled) against the OAKS v1 schema and verifies its `sha256` against the local bundle bytes. */
 export async function validateBundleManifest(
   options: ValidateBundleOptions = {},
-): Promise<PackPluginResult> {
+): Promise<PackPluginResult & { digest: 'compared' | 'inferred' }> {
   const cwd = path.resolve(options.cwd ?? process.cwd());
   const manifestPath = path.resolve(cwd, options.manifest ?? 'manifest.json');
   if (!fs.existsSync(manifestPath)) {
@@ -385,6 +393,17 @@ export async function validateBundleManifest(
     throw new Error(`Manifest must be a JSON object: ${manifestPath}`);
   }
   const rawManifest = rawParsed as Record<string, unknown>;
+
+  const mode = options.mode ?? 'source';
+  const validation =
+    mode === 'source'
+      ? undefined
+      : validatePluginManifest(rawManifest, {
+          allowLocalHttpNetworkAccess: Boolean(options.allowLocalHttp),
+        });
+  if (validation && (!validation.valid || !validation.manifest)) {
+    throw new Error(`Manifest validation failed:\n- ${validation.errors.join('\n- ')}`);
+  }
 
   let outPath: string;
   if (options.bundle) {
@@ -400,11 +419,34 @@ export async function validateBundleManifest(
     outPath = path.resolve(cwd, 'dist/plugin.js');
   }
 
-  return packPlugin({
+  if (validation?.manifest) {
+    const warnings: string[] = [];
+    const result = inspectBundle(outPath, warnings, mode === 'registry');
+    if (validation.manifest.sha256 !== result.sha256) {
+      throw new Error(
+        `SHA-256 mismatch: manifest has ${validation.manifest.sha256}, bundle is ${result.sha256}`,
+      );
+    }
+    return {
+      ...result,
+      digest: 'compared',
+      outPath,
+      manifestPath,
+      manifest: validation.manifest,
+      warnings,
+    };
+  }
+
+  const result = await packPlugin({
     cwd,
     manifest: manifestPath,
     out: outPath,
     hashOnly: true,
     allowLocalHttp: options.allowLocalHttp,
   });
+  if (rawManifest.sha256 === undefined)
+    result.warnings.push('Source sha256 inferred from bundle; no supplied digest to compare.');
+  if (rawManifest.bundleUrl === undefined)
+    result.warnings.push('Source bundleUrl inferred from local bundle path.');
+  return { ...result, digest: rawManifest.sha256 === undefined ? 'inferred' : 'compared' };
 }

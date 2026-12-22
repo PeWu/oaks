@@ -25,7 +25,7 @@ export { parseGedcomRecords };
 /** Decoded GEDCOM text and any bundled media files extracted from a `.ged` or `.gdz` archive. */
 export interface ExtractedGedcomPayload {
   gedcomText: string;
-  /** Keyed by normalized lowercase POSIX path (e.g. `media/portrait.jpg`). */
+  /** Keyed by normalized case-sensitive POSIX path (e.g. `media/portrait.jpg`). */
   mediaFiles: Map<string, { mimeType: string; bytes: Uint8Array }>;
   gedcomFilename?: string;
 }
@@ -117,7 +117,7 @@ export function extractGedcomOrGedzip(
         gedcomText = decodeGedcomBytes(fileBytes);
         gedcomFilename = normalized;
       } else {
-        mediaFiles.set(lower, {
+        mediaFiles.set(normalized, {
           mimeType: guessMimeTypeFromPath(normalized),
           bytes: fileBytes,
         });
@@ -242,6 +242,7 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
   readonly label: string;
   readonly nativeFormat = 'gedcom' as const;
   readonly isEager = true;
+  readonly getAllScope = 'dataset';
 
   private readonly records: GedcomRecord[];
   private readonly gedcomVersion?: string;
@@ -276,18 +277,17 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
     this.gedcomVersion = getGedcomVersion(this.records);
     this.isGedcom7 = isGedcom7Version(this.gedcomVersion);
 
-    // Index companion media by full normalized path and basename fallback
-    const basenameCounts = new Map<string, number>();
+    // Converters fold paths before lookup. Omit ambiguous aliases so they fall
+    // back to the shared object ID or the original inline FILE spelling.
+    const aliases = new Map<string, string | null>();
     for (const key of this.mediaFiles.keys()) {
-      const base = key.split('/').pop() ?? key;
-      basenameCounts.set(base, (basenameCounts.get(base) ?? 0) + 1);
-    }
-    for (const key of this.mediaFiles.keys()) {
-      this.mediaIndex[key] = key;
-      const base = key.split('/').pop() ?? key;
-      if (basenameCounts.get(base) === 1 && !this.mediaIndex[base]) {
-        this.mediaIndex[base] = key;
+      const path = key.toLowerCase();
+      for (const alias of new Set([path, path.split('/').pop()!])) {
+        aliases.set(alias, aliases.has(alias) ? null : key);
       }
+    }
+    for (const [alias, key] of aliases) {
+      if (key) this.mediaIndex[alias] = key;
     }
 
     // Index all top-level records in a single pass per record
@@ -412,6 +412,7 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
         this.families.set(id, { id, record: rec, partners, children });
       } else if (
         rec.tag === 'NOTE' ||
+        (this.isGedcom7 && rec.tag === 'SNOTE') ||
         rec.tag === 'SOUR' ||
         rec.tag === 'OBJE' ||
         rec.tag === 'REPO'
@@ -419,9 +420,8 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
         this.sharedRecords.set(id, rec);
         if (rec.tag === 'OBJE') {
           const rawFile = fullValue(findTag(rec.tree, 'FILE'), this.isGedcom7);
-          const fileVal = rawFile.replace(/\\/g, '/').toLowerCase();
-          if (fileVal) {
-            const matched = this.resolveMediaKey(fileVal);
+          if (rawFile) {
+            const matched = this.resolveMediaKey(rawFile);
             if (matched) {
               this.mediaIndex[id] = matched;
             } else {
@@ -658,6 +658,8 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
     }
 
     personIds.add(params.personId);
+    // A displayed spouse may later be reached by descent.
+    const descended = new Set([params.personId]);
     let frontier = [params.personId];
 
     for (let gen = 0; gen < maxGen && frontier.length > 0; gen++) {
@@ -677,7 +679,8 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
             }
           }
           for (const childId of fam.children) {
-            if (this.persons.has(childId) && !personIds.has(childId)) {
+            if (this.persons.has(childId) && !descended.has(childId)) {
+              descended.add(childId);
               personIds.add(childId);
               nextFrontier.push(childId);
             }
@@ -715,19 +718,15 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
   }
 
   private resolveMediaKey(rawId: string): string | null {
-    const normalized = rawId.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+    const normalized = rawId.replace(/\\/g, '/').replace(/^\.\//, '');
     if (this.mediaFiles.has(normalized)) return normalized;
-    if (this.mediaIndex[normalized] && this.mediaFiles.has(this.mediaIndex[normalized]!)) {
-      return this.mediaIndex[normalized]!;
-    }
-    if (this.mediaIndex[rawId] && this.mediaFiles.has(this.mediaIndex[rawId]!)) {
-      return this.mediaIndex[rawId]!;
-    }
-    const base = normalized.split('/').pop() ?? normalized;
-    if (this.mediaIndex[base] && this.mediaFiles.has(this.mediaIndex[base]!)) {
-      return this.mediaIndex[base]!;
-    }
-    return null;
+    const folded = normalized.toLowerCase();
+    return (
+      this.mediaIndex[rawId] ??
+      this.mediaIndex[folded] ??
+      this.mediaIndex[folded.split('/').pop()!] ??
+      null
+    );
   }
 
   private buildProxiedMediaUrl(targetUrl: string): string | null {
@@ -736,7 +735,11 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
     return `${prefix}${targetUrl}`;
   }
 
-  async getMedia(mediaId: string, options?: DataSourceQueryOptions): Promise<MediaAsset | null> {
+  /** Resolve only embedded GEDZIP media. Never falls back to an external FILE reference. */
+  async getBundledMedia(
+    mediaId: string,
+    options?: DataSourceQueryOptions,
+  ): Promise<MediaAsset | null> {
     this.checkAborted(options?.signal);
     const key = this.resolveMediaKey(mediaId);
     if (key) {
@@ -748,6 +751,13 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
       }
     }
 
+    return null;
+  }
+
+  async getMedia(mediaId: string, options?: DataSourceQueryOptions): Promise<MediaAsset | null> {
+    const local = await this.getBundledMedia(mediaId, options);
+    if (local) return local;
+    this.checkAborted(options?.signal);
     const remote =
       this.remoteMediaUrls.get(mediaId) ??
       this.remoteMediaUrls.get(mediaId.replace(/\\/g, '/').toLowerCase());
@@ -849,10 +859,14 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
           trimmed.indexOf('@', 1) === tLen - 1 // no internal '@'
         ) {
           const refId = trimmed.slice(1, -1);
-          if (this.sharedRecords.has(refId) && !referencedShared.has(refId)) {
+          const target = this.sharedRecords.get(refId);
+          // In GEDCOM 7 NOTE contains literal text; only SNOTE points at shared notes.
+          const noteMatch = this.isGedcom7
+            ? rec.tag !== 'NOTE' && (target?.tag === 'SNOTE') === (rec.tag === 'SNOTE')
+            : true;
+          if (target && noteMatch && !referencedShared.has(refId)) {
             referencedShared.add(refId);
-            const sharedRec = this.sharedRecords.get(refId);
-            if (sharedRec) collectRefs(sharedRec);
+            collectRefs(target);
           }
         }
       }

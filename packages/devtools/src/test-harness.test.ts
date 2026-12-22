@@ -193,3 +193,79 @@ describe('createMockPluginHost', () => {
     host.close();
   });
 });
+
+describe('mock host lifecycle and schema acknowledgements', () => {
+  it('settles boot, init, schema and export waits on close and rejects new operations', async () => {
+    const host = createMockPluginHost();
+    const pending = [
+      host.waitForBooted(),
+      host.init(),
+      host.waitForSettingsSchema(),
+      host.exportChart('svg'),
+    ];
+    await expect(host.init()).rejects.toThrow(/already pending/);
+    host.close();
+    host.close();
+    await Promise.all(
+      [
+        ...pending,
+        host.waitForBooted(),
+        host.init(),
+        host.waitForSettingsSchema(),
+        host.exportChart('svg'),
+        host.setLocale('pl'),
+        host.flush(),
+      ].map((p) => expect(p).rejects.toThrow(/closed/)),
+    );
+    createMockPluginHost().close();
+  });
+
+  it('rejects init after boot but before ready', async () => {
+    const host = createMockPluginHost();
+    const received = new Promise<void>((resolve) => {
+      host.port.onmessage = () => resolve();
+    });
+    host.port.postMessage({ kind: 'notification', method: 'booted', params: {} });
+    const pending = host.init();
+    await received;
+    host.close();
+    await expect(pending).rejects.toThrow(/closed/);
+  });
+
+  it('waits for the matching future schema even when locale handling is deferred', async () => {
+    const host = createMockPluginHost();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const plugin = createPlugin(
+      {
+        onInit: () => ({ settingsSchema: { sections: [] }, supportedExports: [] }),
+        async onLocaleChange(_locale, ctx) {
+          ctx.setSettingsSchema({ sections: [] });
+          await gate;
+          ctx.setSettingsSchema({ sections: [{ id: 'view', title: 'Widok', fields: [] }] });
+        },
+      },
+      { port: host.port },
+    );
+    try {
+      await host.init();
+      const first = host.waitForSettingsSchema();
+      const translated = host.waitForSettingsSchema(
+        (schema) => schema.sections[0]?.title === 'Widok',
+      );
+      await Promise.all([host.setLocale('pl'), first]);
+      expect(host.settingsSchemas).toHaveLength(1);
+      release();
+      expect((await translated).sections[0]?.title).toBe('Widok');
+      await expect(host.waitForSettingsSchema(undefined, 5)).rejects.toThrow(
+        /updateSettingsSchema \(0 received\)/,
+      );
+    } finally {
+      release();
+      plugin.destroy();
+      host.close();
+    }
+  });
+});

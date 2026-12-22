@@ -414,6 +414,7 @@ function renderSettingsForm(schema: SettingsSchema | undefined): void {
   currentSettings = nextDefaults;
 
   const frag = document.createDocumentFragment();
+  let rowIndex = 0;
   for (const sec of sections) {
     const box = document.createElement('div');
     box.className = 'settings-section';
@@ -433,12 +434,14 @@ function renderSettingsForm(schema: SettingsSchema | undefined): void {
 
       const labelWrap = document.createElement('div');
       labelWrap.className = 'setting-label';
-      const lbl = document.createElement('span');
+      const lbl = document.createElement('label');
+      lbl.htmlFor = `setting-control-${rowIndex++}`;
       lbl.textContent = field.label;
       labelWrap.append(lbl);
       if (field.description) {
         const desc = document.createElement('span');
         desc.className = 'setting-desc';
+        desc.id = `${lbl.htmlFor}-description`;
         desc.textContent = field.description;
         labelWrap.append(desc);
       }
@@ -499,6 +502,8 @@ function renderSettingsForm(schema: SettingsSchema | undefined): void {
         control = input;
       }
 
+      control.id = lbl.htmlFor;
+      if (field.description) control.setAttribute('aria-describedby', `${control.id}-description`);
       row.append(labelWrap, control);
       box.append(row);
     }

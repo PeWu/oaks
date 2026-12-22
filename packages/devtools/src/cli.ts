@@ -21,6 +21,8 @@ const BOOLEAN_FLAGS = new Set([
   'update-manifest',
   'print-registry',
   'hash-only',
+  'artifact',
+  'registry',
   'allow-local-http',
   'no-watch',
   'watch',
@@ -66,7 +68,7 @@ const ALLOWED_FLAGS_BY_CMD: Record<string, ReadonlySet<string>> = {
     'hash-only',
     'allow-local-http',
   ]),
-  validate: new Set(['help', 'manifest', 'bundle', 'allow-local-http']),
+  validate: new Set(['artifact', 'registry', 'help', 'manifest', 'bundle', 'allow-local-http']),
 };
 
 function parseFlags(argv: string[]): Record<string, string | boolean> {
@@ -186,6 +188,8 @@ Options for \`oaks pack\`:
 
 Options for \`oaks validate\`:
   --manifest <path>         Manifest path (default: manifest.json)
+  --artifact                Require a complete manifest as written (no source defaults)
+  --registry                Require --artifact checks and enforce the 3 MiB size limit
   --bundle <path>           Override local bundle path
   --allow-local-http        Allow http://localhost and http://127.0.0.1 in manifest.networkAccess
 `);
@@ -241,7 +245,13 @@ async function main(): Promise<void> {
 
   if (cmd === 'validate') {
     warnUnknownFlags('validate', flags);
+    const mode = boolFlag(flags, 'registry')
+      ? 'registry'
+      : boolFlag(flags, 'artifact')
+        ? 'artifact'
+        : 'source';
     const res = await validateBundleManifest({
+      mode,
       manifest: strFlag(flags, 'manifest'),
       bundle: strFlag(flags, 'bundle'),
       allowLocalHttp: boolFlag(flags, 'allow-local-http', false),
@@ -250,7 +260,7 @@ async function main(): Promise<void> {
       console.warn(`[oaks validate] WARN: ${w}`);
     }
     console.log(
-      `[oaks validate] OK ${res.manifest?.id ?? res.outPath}: ${res.bytes} bytes, sha256=${res.sha256}`,
+      `[oaks validate] OK (${mode}, digest ${res.digest}) ${res.manifest?.id ?? res.outPath}: ${res.bytes} bytes, sha256=${res.sha256}`,
     );
     return;
   }

@@ -180,7 +180,9 @@ describe('@oaksjs/plugin/helpers', () => {
     expect(OAKS_THEME_CSS).toContain('.oaks-toolbar');
     expect(OAKS_THEME_CSS).toContain('.oaks-selection-pill');
     expect(OAKS_THEME_CSS).toContain('[data-theme="dark"] .oaks-pill-btn:hover');
-    expect(OAKS_THEME_CSS).toContain('@media (max-width: 480px)');
+    expect(OAKS_THEME_CSS).toContain('@media (max-width: 600px)');
+    expect(OAKS_THEME_CSS).toContain('bottom: 76px');
+    expect(OAKS_THEME_CSS).toContain('calc(100% - 240px)');
     expect(OAKS_THEME_CSS).toContain('--oaks-text-secondary:');
     expect(OAKS_THEME_CSS).toContain('--oaks-text-muted: #475569;');
     expect(OAKS_THEME_CSS).toContain('--oaks-error-bg:');
@@ -481,3 +483,49 @@ describe('@oaksjs/plugin/helpers', () => {
     }
   });
 });
+
+it.each(['en', 'pl'])('uses compact year and lifespan labels in %s', (locale) => {
+  const options = { locale, compact: true };
+  const date = { year: 1900, qualifier: 'before' as const };
+  expect(formatYear(date, options)).toBe('<1900');
+  expect(formatYear(date, { ...options, includeQualifier: false })).toBe('1900');
+  expect(formatYear({ year: 1900, qualifier: 'between', end: { year: 1902 } }, options)).toBe(
+    '1900–1902',
+  );
+  expect(formatLifespan(date, undefined, options)).toBe('*<1900');
+  expect(formatLifespan(undefined, date, options)).toBe('†<1900');
+});
+
+it.each(['first', 'second', 'both', 'clear'])(
+  'isolates media subscribers when cancelling %s',
+  async (which) => {
+    let release!: (url: string) => void;
+    const getMediaObjectUrl = vi.fn(
+      (_id: string, _opts?: { signal?: AbortSignal }) =>
+        new Promise<string>((r) => {
+          release = r;
+        }),
+    );
+    const revokeMediaObjectUrl = vi.fn();
+    const cache = createMediaCache({ getMediaObjectUrl, revokeMediaObjectUrl });
+    const a = new AbortController(),
+      b = new AbortController();
+    const first = cache.get('M', { signal: a.signal });
+    const second = cache.get('M', { signal: b.signal });
+    if (which === 'first' || which === 'both') a.abort();
+    if (which === 'second' || which === 'both') b.abort();
+    if (which === 'clear') cache.clear();
+    if (which !== 'second') expect(await first).toBeNull();
+    if (which !== 'first') expect(await second).toBeNull();
+    expect(getMediaObjectUrl).toHaveBeenCalledTimes(1);
+    const stale = which === 'both' || which === 'clear';
+    expect(getMediaObjectUrl.mock.calls[0]?.[1]?.signal?.aborted).toBe(stale);
+    release('blob:m');
+    if (which === 'first') expect(await second).toBe('blob:m');
+    if (which === 'second') expect(await first).toBe('blob:m');
+    await Promise.resolve();
+    expect(cache.peek('M')).toBe(stale ? undefined : 'blob:m');
+    cache.clear();
+    expect(revokeMediaObjectUrl).toHaveBeenCalledExactlyOnceWith('blob:m');
+  },
+);

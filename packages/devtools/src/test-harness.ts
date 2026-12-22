@@ -94,9 +94,14 @@ export interface MockPluginHost<F extends DataFormat = 'simple'> {
 
   /** Resolves once the plugin posts its `booted` notification. */
   waitForBooted(): Promise<void>;
+  /** Register before the action. Only future updateSettingsSchema notifications count. */
+  waitForSettingsSchema(
+    predicate?: (schema: SettingsSchema) => boolean,
+    timeoutMs?: number,
+  ): Promise<SettingsSchema>;
   /** Sends `init` and resolves with the plugin's `ReadyPayload` (or rejects on `fatalError`). */
   init(overrides?: Partial<InitPayload>): Promise<ReadyPayload>;
-  /** Sends `setRootPerson` and waits a macrotask turn for async handlers to settle. */
+  /** Sends `setRootPerson` and waits a macrotask turn. */
   setRootPerson(personId: string | null): Promise<void>;
   /** Sends `setSelectedPerson` and waits a macrotask turn. */
   setSelectedPerson(personId: string | null): Promise<void>;
@@ -108,7 +113,7 @@ export interface MockPluginHost<F extends DataFormat = 'simple'> {
   setTheme(theme: ThemeMode): Promise<void>;
   /** Sends an `export` RPC request and resolves with the plugin's `ExportResult`. */
   exportChart(format: ExportFormat, options?: ExportOptions): Promise<ExportResult>;
-  /** Waits for pending microtasks / MessageChannel messages to settle. */
+  /** Yields for a delay; this does not acknowledge delivery or callback completion. */
   flush(ms?: number): Promise<void>;
   /** Closes both ports and aborts any in-flight mock query handlers. */
   close(): void;
@@ -193,11 +198,24 @@ export function createMockPluginHost<F extends DataFormat = 'simple'>(
     reject: (err: Error) => void;
   } | null = null;
 
+  const schemaWaiters = new Set<{
+    receive(schema: SettingsSchema): void;
+    reject(error: unknown): void;
+  }>();
+  let initializing = false;
   let exportSeq = 0;
   let closed = false;
 
+  function assertOpen() {
+    if (closed) throw new Error('Mock host closed');
+  }
+  async function waitForBooted() {
+    assertOpen();
+    if (!booted) await bootedPromise;
+    assertOpen();
+  }
   const post = (msg: ShellToPluginMessage) => {
-    if (closed) return;
+    assertOpen();
     hostPort.postMessage(msg);
   };
 
@@ -236,6 +254,7 @@ export function createMockPluginHost<F extends DataFormat = 'simple'>(
           break;
         case 'updateSettingsSchema':
           settingsSchemas.push(msg.params.settingsSchema);
+          for (const waiter of [...schemaWaiters]) waiter.receive(msg.params.settingsSchema);
           break;
         case 'fatalError':
           fatalErrors.push(msg.params);
@@ -360,7 +379,10 @@ export function createMockPluginHost<F extends DataFormat = 'simple'>(
 
   hostPort.start();
 
-  const flush = (ms = 20) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const flush = async (ms = 20) => {
+    assertOpen();
+    await new Promise<void>((resolve) => setTimeout(resolve, ms));
+  };
 
   return {
     port: pluginPort,
@@ -373,37 +395,79 @@ export function createMockPluginHost<F extends DataFormat = 'simple'>(
     hostShortcuts,
     cancelledRequestIds,
 
-    async waitForBooted() {
-      if (booted) return;
-      await bootedPromise;
+    waitForBooted,
+    waitForSettingsSchema(predicate = () => true, timeoutMs = 2000) {
+      return new Promise<SettingsSchema>((resolve, reject) => {
+        assertOpen();
+        let observed = 0;
+        const cleanup = () => {
+          clearTimeout(timer);
+          schemaWaiters.delete(waiter);
+        };
+        const waiter = {
+          receive(schema: SettingsSchema) {
+            observed++;
+            try {
+              if (!predicate(schema)) return;
+              cleanup();
+              resolve(schema);
+            } catch (error) {
+              waiter.reject(error);
+            }
+          },
+          reject(error: unknown) {
+            cleanup();
+            reject(error);
+          },
+        };
+        const timer = setTimeout(
+          () =>
+            waiter.reject(
+              new Error(
+                `Timed out after ${timeoutMs}ms waiting for matching updateSettingsSchema (${observed} received)`,
+              ),
+            ),
+          timeoutMs,
+        );
+        schemaWaiters.add(waiter);
+      });
     },
 
     async init(overrides: Partial<InitPayload> = {}) {
-      await (booted ? Promise.resolve() : bootedPromise);
-      const payload: InitPayload = {
-        protocolVersion: OAKS_PROTOCOL_VERSION,
-        paneId: 'test-pane',
-        activeFormat: dataFormat,
-        locale: 'en',
-        theme: 'light',
-        rootPersonId: null,
-        selectedPersonId: null,
-        settings: {},
-        pluginState: null,
-        sourceInfo: {
-          id: 'test-source',
-          label: 'Test Tree',
-          nativeFormat: dataFormat,
-          isEager: true,
-          ...options.sourceInfo,
-        },
-        ...overrides,
-      };
-      const promise = new Promise<ReadyPayload>((resolve, reject) => {
-        readyWaiter = { resolve, reject };
-      });
-      post({ kind: 'notification', method: 'init', params: payload });
-      return promise;
+      assertOpen();
+      if (initializing) throw new Error('Mock host init already pending');
+      initializing = true;
+      try {
+        await waitForBooted();
+        assertOpen();
+        const payload: InitPayload = {
+          protocolVersion: OAKS_PROTOCOL_VERSION,
+          paneId: 'test-pane',
+          activeFormat: dataFormat,
+          locale: 'en',
+          theme: 'light',
+          rootPersonId: null,
+          selectedPersonId: null,
+          settings: {},
+          pluginState: null,
+          sourceInfo: {
+            id: 'test-source',
+            label: 'Test Tree',
+            nativeFormat: dataFormat,
+            isEager: true,
+            ...options.sourceInfo,
+          },
+          ...overrides,
+        };
+        const promise = new Promise<ReadyPayload>((resolve, reject) => {
+          readyWaiter = { resolve, reject };
+        });
+        post({ kind: 'notification', method: 'init', params: payload });
+        return await promise;
+      } finally {
+        initializing = false;
+        readyWaiter = null;
+      }
     },
 
     async setRootPerson(personId) {
@@ -431,7 +495,8 @@ export function createMockPluginHost<F extends DataFormat = 'simple'>(
       await flush();
     },
 
-    exportChart(format, opts) {
+    async exportChart(format, opts) {
+      assertOpen();
       const requestId = `exp_${++exportSeq}`;
       return new Promise<ExportResult>((resolve, reject) => {
         pendingExports.set(requestId, { resolve, reject });
@@ -449,6 +514,12 @@ export function createMockPluginHost<F extends DataFormat = 'simple'>(
     close() {
       if (closed) return;
       closed = true;
+      // Wake boot subscribers to check closed without rejecting an unobserved promise.
+      resolveBooted?.();
+      const error = new Error('Mock host closed');
+      readyWaiter?.reject(error);
+      readyWaiter = null;
+      for (const waiter of schemaWaiters) waiter.reject(error);
       for (const ctrl of activeAborts.values()) ctrl.abort();
       activeAborts.clear();
       for (const waiter of pendingExports.values()) {

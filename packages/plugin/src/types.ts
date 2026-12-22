@@ -272,6 +272,8 @@ export interface HubPerson {
   sex: Sex;
   events: (string | HubEvent)[];
   parentFamilyIds: string[];
+  /** Explicit child–family relationships, keyed by parentFamilyIds. Absence means untyped. */
+  parentFamilyLinks?: { familyId: string; pedigree: string }[];
   spouseFamilyIds: string[];
   mediaIds: string[];
   primaryMediaId?: string;
@@ -351,6 +353,9 @@ export interface WikiTreePerson {
   DeathLocation?: string;
   Father?: number;
   Mother?: number;
+  /** OAKS projection of explicit pedigree evidence for the selected parents. */
+  FatherPedigree?: string;
+  MotherPedigree?: string;
   Photo?: string;
   PhotoData?: {
     url?: string;

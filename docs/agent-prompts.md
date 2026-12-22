@@ -14,7 +14,7 @@ Read the OAKS v1 documentation (`protocol-v1.md` and `plugin-authoring.md`) firs
 Create a new standalone OAKS v1 visualization plugin in `pedigree-list-plugin/` using npm dependencies (do not assume an `oaks/` monorepo checkout):
 - Initialize `package.json` (`"type": "module"`), `tsconfig.json`, `manifest.json`, and `src/index.ts`.
 - Install `@oaksjs/plugin` as a runtime dependency and `@oaksjs/devtools`, `typescript`, and `vitest` as devDependencies.
-- Add npm scripts: `"dev": "oaks dev"`, `"typecheck": "tsc --noEmit"`, `"build": "oaks pack --entry src/index.ts --out dist/plugin.js --manifest manifest.json --manifest-out dist/manifest.json"`, `"validate": "oaks validate --manifest dist/manifest.json"`, and `"test": "vitest run"`.
+- Add npm scripts: `"dev": "oaks dev"`, `"typecheck": "tsc --noEmit"`, `"build": "oaks pack --entry src/index.ts --out dist/plugin.js --manifest manifest.json --manifest-out dist/manifest.json"`, `"validate": "oaks validate --registry --manifest dist/manifest.json"`, and `"test": "vitest run"`.
 - Format: `'simple'`, offline-enforced (`networkAccess: []`), declaring only the query capabilities it uses.
 - Functionality:
   1. Displays the root person's full name and birth/death years, followed by a collapsible or indented ancestor list up to `generations` (default `3`, configurable via `settingsSchema` `number` field from `1` to `6`).
@@ -24,7 +24,7 @@ Create a new standalone OAKS v1 visualization plugin in `pedigree-list-plugin/` 
   5. Handles `onRootPersonChange`, `onSettingsChange`, `rootPersonId === null`, missing dates, and out-of-order/cancelled async renders safely (no `innerHTML` with untrusted person data; catch `OaksProtocolError` with `code === 'CANCELLED'`).
 - Verify:
   1. `npm run typecheck`, `npm run build` (`oaks pack`), and `npm run validate` (`oaks validate`) all pass cleanly.
-  2. Start `npx oaks dev --no-watch --port 4173` and verify in a headless browser (Playwright — wait for `#status-pill.status-ready`, not `networkidle`) that the plugin renders inside `<iframe sandbox="allow-scripts">` with zero console or Content Security Policy (CSP) errors and re-roots when clicking an ancestor.
+  2. Start `npx oaks dev --no-watch --manifest dist/manifest.json --port 4173` and verify in a headless browser (Playwright — wait for `#status-pill.status-ready`, not `networkidle`) that the plugin renders inside `<iframe sandbox="allow-scripts">` with zero console or Content Security Policy (CSP) errors and re-roots when clicking an ancestor.
   3. Run automated Vitest tests (using `createPlugin(..., { port })` over a `MessageChannel`, or `PaneSession` from `@oaksjs/shell` with `@oaksjs/devtools/mock-datasources`) confirming `generations` setting updates change the rendered depth and `onExport('svg')` returns valid SVG containing the rendered names.
 ```
 

@@ -137,9 +137,18 @@ export function getTrackedMediaBlob(url: string): Blob | undefined {
  */
 export function createPlugin<F extends DataFormat = DataFormat>(
   callbacks: OaksPluginCallbacks<F>,
-  options?: { port?: MessagePort },
+  options?: { port?: MessagePort; syncDocumentLanguage?: boolean },
 ): OaksPluginHandle {
   let port: MessagePort | null = null;
+  const syncLanguage = (locale: string) => {
+    if (
+      options?.syncDocumentLanguage !== false &&
+      typeof document !== 'undefined' &&
+      document.documentElement
+    ) {
+      document.documentElement.lang = locale;
+    }
+  };
   let destroyed = false;
   let seq = 0;
   let currentInit: InitPayload | null = null;
@@ -286,6 +295,7 @@ export function createPlugin<F extends DataFormat = DataFormat>(
           break;
         }
         case 'setLocale': {
+          syncLanguage(msg.params.locale);
           if (currentInit) currentInit = { ...currentInit, locale: msg.params.locale };
           if (ctx && callbacks.onLocaleChange) {
             await callbacks.onLocaleChange(msg.params.locale, ctx);
@@ -348,6 +358,17 @@ export function createPlugin<F extends DataFormat = DataFormat>(
       const exportAbort = new AbortController();
       activeExports.set(msg.requestId, exportAbort);
       try {
+        // Snapshot the FIFO tail without blocking RPC responses, cancellation or later state.
+        const signal = exportAbort.signal;
+        await new Promise<void>((resolve) => {
+          const resume = () => {
+            signal.removeEventListener('abort', resume);
+            resolve();
+          };
+          signal.addEventListener('abort', resume, { once: true });
+          void notificationChain.then(resume);
+        });
+        if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError');
         const result = await callbacks.onExport(
           msg.params.format,
           msg.params.options,
@@ -426,6 +447,7 @@ export function createPlugin<F extends DataFormat = DataFormat>(
 
       if (msg.method === 'init') {
         try {
+          syncLanguage(msg.params.locale);
           currentInit = msg.params;
           ctx = makeContext(msg.params);
           const ready = await callbacks.onInit(msg.params, ctx);

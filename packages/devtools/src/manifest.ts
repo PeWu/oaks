@@ -513,10 +513,16 @@ export function assembleManifest(options: AssembleManifestOptions): AssembleMani
     }
   }
 
-  // bundleUrl: explicit --bundle-url > manifest.bundleUrl > relative path from target manifest dir to bundleOutPath
+  // An emitted manifest has its own base URL. Explicit deployment overrides and
+  // hosted URLs are independent of the local output layout.
+  const rebase =
+    options.manifestOutDir !== undefined &&
+    typeof merged.bundleUrl === 'string' &&
+    merged.bundleUrl.trim() !== '' &&
+    !/^(?:[a-z][a-z\d+.-]*:|\/)/i.test(merged.bundleUrl);
   if (options.bundleUrl !== undefined) {
     merged.bundleUrl = options.bundleUrl;
-  } else if (merged.bundleUrl === undefined && options.bundleOutPath !== undefined) {
+  } else if ((merged.bundleUrl === undefined || rebase) && options.bundleOutPath !== undefined) {
     const targetDir = path.resolve(options.manifestOutDir ?? manifestDir);
     let rel = path
       .relative(targetDir, path.resolve(options.bundleOutPath))

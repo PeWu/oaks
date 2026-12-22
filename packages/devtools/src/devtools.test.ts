@@ -583,3 +583,63 @@ describe('@oaksjs/devtools Dev Shell server', () => {
     expect(validated.warnings.some((w) => /PLUGIN_README\.pl\.md/.test(w))).toBe(true);
   });
 });
+
+describe('artifact verification', () => {
+  const source = {
+    id: 'test-artifact',
+    title: 'Artifact',
+    description: 'Artifact check',
+    author: 'Test',
+    protocolVersion: '1',
+    networkAccess: [],
+    supportedFormats: ['simple'],
+    capabilities: { queries: ['getPeople'] },
+  };
+  it('requires raw URL and digest, compares bytes, and allows deliberate hosted overrides', async () => {
+    const cwd = makeTempDir('artifact-');
+    const write = (value: unknown) =>
+      fs.writeFileSync(path.join(cwd, 'manifest.json'), JSON.stringify(value));
+    const bundle = 'local.js';
+    fs.writeFileSync(path.join(cwd, bundle), 'console.log(1);');
+    write(source);
+    const { digest, sha256 } = await validateBundleManifest({ cwd, bundle });
+    expect(digest).toBe('inferred');
+    const verify = () => validateBundleManifest({ cwd, bundle, mode: 'artifact' });
+    write({ ...source, sha256 });
+    await expect(verify()).rejects.toThrow(/bundleUrl/);
+    const bundleUrl = 'https://example.org/remote.js';
+    write({ ...source, bundleUrl });
+    await expect(verify()).rejects.toThrow(/sha256/i);
+    write({ ...source, bundleUrl, sha256: '0'.repeat(64) });
+    await expect(verify()).rejects.toThrow(/mismatch/);
+    write({ ...source, bundleUrl, sha256 });
+    await expect(verify()).resolves.toMatchObject({ sha256, digest: 'compared' });
+    const packed = await packPlugin({
+      cwd,
+      hashOnly: true,
+      out: bundle,
+      manifestOut: 'nested/manifest.json',
+    });
+    expect(packed.manifest?.bundleUrl).toBe(bundleUrl);
+  });
+
+  it.each(['manifest.json', 'dist/manifest.json', 'release/nested/manifest.json'])(
+    'rebases a complete source when emitting %s',
+    async (manifestOut) => {
+      const cwd = makeTempDir('rebase-');
+      fs.mkdirSync(path.join(cwd, 'dist'));
+      fs.writeFileSync(path.join(cwd, 'dist/plugin.js'), 'console.log(1);');
+      fs.writeFileSync(
+        path.join(cwd, 'manifest.json'),
+        JSON.stringify({ ...source, bundleUrl: './dist/plugin.js', sha256: '0'.repeat(64) }),
+      );
+      const result = await packPlugin({ cwd, hashOnly: true, manifestOut });
+      expect(
+        new URL(result.manifest!.bundleUrl, new URL(manifestOut, 'https://example.org/')).href,
+      ).toBe('https://example.org/dist/plugin.js');
+      await expect(
+        validateBundleManifest({ cwd, manifest: manifestOut, mode: 'registry' }),
+      ).resolves.toMatchObject({ sha256: result.sha256 });
+    },
+  );
+});

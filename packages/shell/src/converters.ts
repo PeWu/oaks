@@ -256,6 +256,15 @@ const INDI_ATTR_TAG_INDEX: Record<string, number> = {
   IDNO: 7,
 };
 
+// Structural extension keeps the shell compatible with published v1 SDKs without these fields.
+type ParentFamilyLink = { familyId: string; pedigree: string };
+function pedigreeByFamily(person: HubPerson & { parentFamilyLinks?: ParentFamilyLink[] }) {
+  return (
+    person.parentFamilyLinks &&
+    new Map(person.parentFamilyLinks.map((link) => [link.familyId, link.pedigree] as const))
+  );
+}
+
 /** Converts a parsed `GedcomData` subgraph into the normalized `HubData` relational model. */
 export function gedcomToHub(data: GedcomData): HubData {
   const records = data.records;
@@ -272,7 +281,14 @@ export function gedcomToHub(data: GedcomData): HubData {
   const citationsList: HubCitation[] = [];
   const inlineNotesList: HubNote[] = [];
   let seq = 0;
-  const nextId = (prefix: string) => `${prefix}_${++seq}`;
+  const importedIds = new Set<string>();
+  const nextId = (prefix: string) => {
+    let id: string;
+    do {
+      id = `${prefix}_${++seq}`;
+    } while (importedIds.has(id));
+    return id;
+  };
 
   const lookupMediaIndex = (key: string): string | undefined =>
     key && Object.prototype.hasOwnProperty.call(mediaIndex, key) ? mediaIndex[key] : undefined;
@@ -282,7 +298,8 @@ export function gedcomToHub(data: GedcomData): HubData {
     const rec = records[r]!;
     const id = pointerToId(rec.pointer);
     if (!id || id === 'VOID') continue;
-    if (rec.tag === 'NOTE') {
+    importedIds.add(id);
+    if (rec.tag === 'NOTE' || rec.tag === 'SNOTE') {
       topNotes.set(id, { id, text: fullRecordText(rec, gedcom7).trim() });
     } else if (rec.tag === 'SOUR') {
       let titlNode: GedcomRecord | undefined;
@@ -407,12 +424,13 @@ export function gedcomToHub(data: GedcomData): HubData {
     const out: (string | HubNote)[] = [];
     for (let i = 0; i < noteNodes.length; i++) {
       const noteTag = noteNodes[i]!;
-      const refId = extractPointerRef(noteTag.data);
+      // GEDCOM 7 reserves NOTE for literal text and SNOTE for pointers.
+      const refId = gedcom7 && noteTag.tag === 'NOTE' ? undefined : extractPointerRef(noteTag.data);
       if (refId !== undefined) {
         if (topNotes.has(refId)) {
           out.push(refId);
         }
-      } else {
+      } else if (noteTag.tag === 'NOTE') {
         const text = fullRecordText(noteTag, gedcom7).trim();
         if (text) {
           const inlineNote: HubNote = { id: nextId('N'), text };
@@ -458,6 +476,7 @@ export function gedcomToHub(data: GedcomData): HubData {
           case 'QUAY':
             if (!quayNode) quayNode = sub;
             break;
+          case 'SNOTE':
           case 'NOTE':
             if (!noteNodes) noteNodes = [sub];
             else noteNodes.push(sub);
@@ -575,6 +594,7 @@ export function gedcomToHub(data: GedcomData): HubData {
         case 'TYPE':
           if (!typeNode) typeNode = sub;
           break;
+        case 'SNOTE':
         case 'NOTE':
           if (!noteNodes) noteNodes = [sub];
           else noteNodes.push(sub);
@@ -642,6 +662,7 @@ export function gedcomToHub(data: GedcomData): HubData {
       let nameNodes: GedcomRecord[] | undefined;
       let sexNode: GedcomRecord | undefined;
       const parentFamilyIds: string[] = [];
+      const parentFamilyLinks: ParentFamilyLink[] = [];
       const spouseFamilyIds: string[] = [];
       let eventNodes: GedcomRecord[] | undefined;
       let attrBuckets: (GedcomRecord[] | undefined)[] | undefined;
@@ -663,9 +684,14 @@ export function gedcomToHub(data: GedcomData): HubData {
             if (!sexNode) sexNode = child;
             break;
           // Preserve ALL FAMC/FAMS IDs (including unfetched frontier IDs)
-          case 'FAMC':
-            pushUniqueId(parentFamilyIds, pointerToId(child.data));
+          case 'FAMC': {
+            const familyId = pointerToId(child.data);
+            pushUniqueId(parentFamilyIds, familyId);
+            const pedigree = valueOf(findTag(child.tree, 'PEDI'), gedcom7).toLowerCase();
+            if (familyId && familyId !== 'VOID' && pedigree)
+              parentFamilyLinks.push({ familyId, pedigree });
             break;
+          }
           case 'FAMS':
             pushUniqueId(spouseFamilyIds, pointerToId(child.data));
             break;
@@ -677,6 +703,7 @@ export function gedcomToHub(data: GedcomData): HubData {
             if (!objeNodes) objeNodes = [child];
             else objeNodes.push(child);
             break;
+          case 'SNOTE':
           case 'NOTE':
             if (!noteNodes) noteNodes = [child];
             else noteNodes.push(child);
@@ -774,7 +801,7 @@ export function gedcomToHub(data: GedcomData): HubData {
             for (let j = 0; j < aTree.length; j++) {
               const sub = aTree[j]!;
               if (sub.tag === 'TYPE' && !typeNode) typeNode = sub;
-              else if (sub.tag === 'NOTE') {
+              else if (sub.tag === 'NOTE' || sub.tag === 'SNOTE') {
                 if (!attrNoteNodes) attrNoteNodes = [sub];
                 else attrNoteNodes.push(sub);
               }
@@ -814,6 +841,7 @@ export function gedcomToHub(data: GedcomData): HubData {
         sex,
         events,
         parentFamilyIds,
+        ...(parentFamilyLinks.length ? { parentFamilyLinks } : {}),
         spouseFamilyIds,
         mediaIds,
         ...(mediaIds[0] ? { primaryMediaId: mediaIds[0] } : {}),
@@ -844,6 +872,7 @@ export function gedcomToHub(data: GedcomData): HubData {
           case 'CHIL':
             pushUniqueId(childIds, pointerToId(child.data));
             break;
+          case 'SNOTE':
           case 'NOTE':
             if (!noteNodes) noteNodes = [child];
             else noteNodes.push(child);
@@ -938,6 +967,23 @@ function guessMimeFromForm(form: string, filePath: string): string {
 // WikiTree -> Hub Converter
 // ---------------------------------------------------------------------------
 
+function parseWikiTreeDate(
+  person: WikiTreePerson,
+  field: 'BirthDate' | 'DeathDate' | 'marriage_date',
+) {
+  const value = person[field];
+  const date = parseGedcomDateToSimple(typeof value === 'string' ? value : undefined);
+  if (date?.qualifier !== 'exact') return date;
+  const statuses = person.DataStatus as Record<string, unknown> | undefined;
+  const status =
+    field === 'marriage_date'
+      ? (statuses?.MarriageDate ?? statuses?.marriage_date)
+      : statuses?.[field];
+  if (status === 'before' || status === 'after') date.qualifier = status;
+  else if (status === 'guess') date.qualifier = 'about';
+  return date;
+}
+
 function normalizeWikiTreeCollection(
   col: Record<string, WikiTreePerson> | WikiTreePerson[] | undefined,
 ): WikiTreePerson[] {
@@ -987,7 +1033,7 @@ export function wikitreeToHub(data: WikiTreeData): HubData {
       partner1Id?: string;
       partner2Id?: string;
       childIds: Set<string>;
-      marriageDate?: string;
+      marriageDate?: SimpleDate;
       marriageLocation?: string;
     }
   >();
@@ -1050,7 +1096,7 @@ export function wikitreeToHub(data: WikiTreeData): HubData {
       addSpouseFam(sp.Name, fam.id);
       const spAny = sp as Record<string, unknown>;
       if (typeof spAny.marriage_date === 'string' && spAny.marriage_date !== '0000-00-00') {
-        fam.marriageDate = spAny.marriage_date;
+        fam.marriageDate = parseWikiTreeDate(sp, 'marriage_date');
       }
       if (typeof spAny.marriage_location === 'string' && spAny.marriage_location) {
         fam.marriageLocation = spAny.marriage_location;
@@ -1117,7 +1163,7 @@ export function wikitreeToHub(data: WikiTreeData): HubData {
       else if (p.Gender === 'Female') sex = 'F';
 
       const events: HubEvent[] = [];
-      const birthDate = parseGedcomDateToSimple(p.BirthDate);
+      const birthDate = parseWikiTreeDate(p, 'BirthDate');
       const birthPlace = getOrCreatePlace(p.BirthLocation);
       if (birthDate || birthPlace) {
         const ev: HubEvent = {
@@ -1130,7 +1176,7 @@ export function wikitreeToHub(data: WikiTreeData): HubData {
         eventsList.push(ev);
       }
 
-      const deathDate = parseGedcomDateToSimple(p.DeathDate);
+      const deathDate = parseWikiTreeDate(p, 'DeathDate');
       const deathPlace = getOrCreatePlace(p.DeathLocation);
       if (deathDate || deathPlace) {
         const ev: HubEvent = {
@@ -1186,7 +1232,7 @@ export function wikitreeToHub(data: WikiTreeData): HubData {
 
   const families: HubFamily[] = Array.from(familyMap.values()).map((fam) => {
     const events: HubEvent[] = [];
-    const marrDate = parseGedcomDateToSimple(fam.marriageDate);
+    const marrDate = fam.marriageDate;
     const marrPlace = getOrCreatePlace(fam.marriageLocation);
     if (marrDate || marrPlace) {
       const ev: HubEvent = {
@@ -1279,7 +1325,7 @@ export function hubToSimple(hub: HubData): SimpleData {
     }
 
     const occupations = (person.attributes ?? [])
-      .filter((a) => a.type === 'OCCU' || a.type.startsWith('OCCU:'))
+      .filter((a) => a.type === 'Occupation' || a.type === 'OCCU' || a.type.startsWith('OCCU:'))
       .map((a) => a.value);
     const titles = (person.attributes ?? [])
       .filter((a) => a.type === 'TITL' || a.type.startsWith('TITL:'))
@@ -1403,7 +1449,29 @@ export function convertSubgraph<Target extends DataFormat>(
 
 const MAX_NESTED_RELATIVES = 64;
 
+function wikiTreeDateStatus(date?: SimpleDate): string {
+  switch (date?.qualifier) {
+    case 'before':
+    case 'after':
+      return date.qualifier;
+    case 'estimated':
+    case 'calculated':
+    case 'about':
+      return 'guess';
+    default:
+      return 'certain';
+  }
+}
+
 function formatSimpleDateToWikiTree(date?: SimpleDate): string | undefined {
+  // WikiTree has no interval or calendar field. Do not invent a Gregorian point date.
+  if (
+    date?.end ||
+    date?.qualifier === 'between' ||
+    date?.qualifier === 'from_to' ||
+    /@#D(?!GREGORIAN@)/i.test(unchangedCalendarDate(date) ?? '')
+  )
+    return undefined;
   if (!date || date.year === undefined || !Number.isInteger(date.year) || date.year <= 0) {
     return undefined;
   }
@@ -1506,14 +1574,8 @@ export function hubToWikiTree(hub: HubData): WikiTreeData {
     const s1 = p1 ? personById.get(p1)?.sex : undefined;
     const s2 = p2 ? personById.get(p2)?.sex : undefined;
 
-    if (s1 === 'F' && s2 === 'M') {
+    if ((s1 === 'F' && s2 !== 'F') || (s2 === 'M' && s1 !== 'M')) {
       return { fatherId: p2, motherId: p1 };
-    }
-    if (s1 === 'F' && !p2) {
-      return { motherId: p1 };
-    }
-    if (s2 === 'M' && !p1) {
-      return { fatherId: p2 };
     }
     return { fatherId: p1, motherId: p2 };
   };
@@ -1538,14 +1600,24 @@ export function hubToWikiTree(hub: HubData): WikiTreeData {
     const middleName = givenParts.length > 1 ? givenParts.slice(1).join(' ') : undefined;
     const surname = person.primaryName.surname;
 
+    // Scalar slots describe ONE family. Prefer birth, then untyped, then other
+    // relationships; ties follow parentFamilyIds order, never completeness.
+    const pedigrees = pedigreeByFamily(person);
+    let selectedPedigree: string | undefined;
+    let bestRank = Infinity;
     let fatherNum: number | undefined;
     let motherNum: number | undefined;
     for (const fid of person.parentFamilyIds) {
       const fam = familyById.get(fid);
-      if (!fam) continue;
+      if (!fam || (!fam.partner1Id && !fam.partner2Id)) continue;
+      const pedigree = pedigrees?.get(fid);
+      const rank = pedigree === 'birth' ? 0 : !pedigree || pedigree === 'unknown' ? 1 : 2;
+      if (rank >= bestRank) continue;
+      bestRank = rank;
+      selectedPedigree = pedigree;
       const { fatherId, motherId } = resolveParentsForFamily(fam);
-      if (fatherId && fatherNum === undefined) fatherNum = registerNumericId(fatherId);
-      if (motherId && motherNum === undefined) motherNum = registerNumericId(motherId);
+      fatherNum = fatherId ? registerNumericId(fatherId) : undefined;
+      motherNum = motherId ? registerNumericId(motherId) : undefined;
     }
 
     const birthDate = formatSimpleDateToWikiTree(birth?.date);
@@ -1573,10 +1645,20 @@ export function hubToWikiTree(hub: HubData): WikiTreeData {
       ...(gender ? { Gender: gender } : {}),
       ...(birthDate ? { BirthDate: birthDate } : {}),
       ...(deathDate ? { DeathDate: deathDate } : {}),
+      ...(birthDate || deathDate
+        ? {
+            DataStatus: {
+              ...(birthDate ? { BirthDate: wikiTreeDateStatus(birth?.date) } : {}),
+              ...(deathDate ? { DeathDate: wikiTreeDateStatus(death?.date) } : {}),
+            },
+          }
+        : {}),
       ...(birthLocation ? { BirthLocation: birthLocation } : {}),
       ...(deathLocation ? { DeathLocation: deathLocation } : {}),
       ...(fatherNum !== undefined ? { Father: fatherNum } : {}),
       ...(motherNum !== undefined ? { Mother: motherNum } : {}),
+      ...(fatherNum !== undefined && selectedPedigree ? { FatherPedigree: selectedPedigree } : {}),
+      ...(motherNum !== undefined && selectedPedigree ? { MotherPedigree: selectedPedigree } : {}),
       ...(person.primaryMediaId ? { Photo: person.primaryMediaId } : {}),
       IsLiving: death ? 0 : 1,
     };
@@ -1637,7 +1719,15 @@ export function hubToWikiTree(hub: HubData): WikiTreeData {
         if (spObj && !Object.prototype.hasOwnProperty.call(spouses, String(spObj.Id))) {
           spouses[String(spObj.Id)] = {
             ...spObj,
-            ...(marriageDate ? { marriage_date: marriageDate } : {}),
+            ...(marriageDate
+              ? {
+                  marriage_date: marriageDate,
+                  DataStatus: {
+                    ...(spObj.DataStatus as Record<string, string>),
+                    MarriageDate: wikiTreeDateStatus(marriageEv?.date),
+                  },
+                }
+              : {}),
             ...(marriageLocation ? { marriage_location: marriageLocation } : {}),
           };
           spouseCount++;
@@ -1719,11 +1809,29 @@ function formatGedcomDateParts(parts: SimpleDateParts): string {
   return segs.join(' ');
 }
 
+// Only replay a recognized calendar date while all structured fields still agree.
+function unchangedCalendarDate(date?: SimpleDate): string | undefined {
+  const raw = date?.raw;
+  if (!date || !raw || !/@#D(?:JULIAN|GREGORIAN|HEBREW|FRENCH R)@/i.test(raw)) return undefined;
+  const parsed = parseGedcomDateToSimple(raw);
+  const same = (a?: SimpleDateParts, b?: SimpleDateParts) =>
+    a?.year === b?.year && a?.month === b?.month && a?.day === b?.day;
+  return parsed &&
+    parsed.qualifier === date.qualifier &&
+    same(parsed, date) &&
+    same(parsed.end, date.end)
+    ? sanitizeSingleLine(raw)
+    : undefined;
+}
+
 function formatSimpleDateToGedcom(date?: SimpleDate): string | undefined {
   if (!date) return undefined;
+  const calendar = unchangedCalendarDate(date);
+  if (calendar) return calendar;
   const start = formatGedcomDateParts(date);
-  if (!start) return date.raw ? sanitizeSingleLine(date.raw) || undefined : undefined;
   const end = date.end ? formatGedcomDateParts(date.end) : '';
+  if (!start && date.qualifier === 'from_to' && end) return `TO ${end}`;
+  if (!start) return date.raw ? sanitizeSingleLine(date.raw) || undefined : undefined;
   switch (date.qualifier) {
     case 'about':
       return `ABT ${start}`;
@@ -1750,7 +1858,8 @@ function makeMultilineGedcomNode(
   text: string,
   pointer = '',
 ): GedcomRecord {
-  const lines = text.split(/\r?\n/);
+  // This writer emits legacy NOTE records, so literal @ must not become a pointer.
+  const lines = (tag === 'NOTE' ? text.replace(/@/g, '@@') : text).split(/\r?\n/);
   const children: GedcomRecord[] = lines
     .slice(1)
     .map((line) => makeGedcomNode(level + 1, 'CONT', line));
@@ -1951,8 +2060,17 @@ export function hubToGedcom(hub: HubData): GedcomData {
       }
       tree.push(makeGedcomNode(1, tag, cleanVal, attrChildren));
     }
+    const pedigrees = pedigreeByFamily(person);
     for (const fid of person.parentFamilyIds) {
-      tree.push(makeGedcomNode(1, 'FAMC', toGedcomPointer(fid)));
+      const pedigree = pedigrees?.get(fid);
+      tree.push(
+        makeGedcomNode(
+          1,
+          'FAMC',
+          toGedcomPointer(fid),
+          pedigree ? [makeGedcomNode(2, 'PEDI', sanitizeSingleLine(pedigree))] : [],
+        ),
+      );
     }
     for (const fid of person.spouseFamilyIds) {
       tree.push(makeGedcomNode(1, 'FAMS', toGedcomPointer(fid)));

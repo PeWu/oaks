@@ -306,7 +306,12 @@ export function formatYear(date?: SimpleDate, options: FormatDateOptions = {}): 
   if (!includeQualifier) {
     return endText ? `${startText}–${endText}` : startText;
   }
-  return applyQualifier(startText, date.qualifier, endText, getQualifierLabels(locale));
+  return applyQualifier(
+    startText,
+    date.qualifier,
+    endText,
+    getQualifierLabels(locale, options.compact),
+  );
 }
 
 function extractDate(value?: SimpleEvent | SimpleDate): SimpleDate | undefined {
@@ -328,7 +333,7 @@ export function formatLifespan(
   const b = formatYear(extractDate(birth), options);
   const d = formatYear(extractDate(death), options);
   if (b && d) return `${b}–${d}`;
-  const labels = getQualifierLabels(options.locale ?? 'en');
+  const labels = getQualifierLabels(options.locale ?? 'en', options.compact);
   if (b) return `${labels.born}${b}`;
   if (d) return `${labels.died}${d}`;
   return '';
@@ -546,7 +551,8 @@ export function createMediaCache<F extends DataFormat = DataFormat>(
   defaults: MediaCacheOptions = {},
 ): MediaCache {
   const resolved = new Map<string, string | null>();
-  const inflight = new Map<string, Promise<string | null>>();
+  type Subscriber = (url: string | null) => void;
+  const inflight = new Map<string, { controller: AbortController; subscribers: Set<Subscriber> }>();
   let generation = 0;
 
   const keyFor = (mediaId: string, opts?: MediaCacheOptions): string => {
@@ -560,40 +566,60 @@ export function createMediaCache<F extends DataFormat = DataFormat>(
       return resolved.get(keyFor(mediaId, opts));
     },
     async get(mediaId, opts) {
+      const signal = opts?.signal;
+      if (signal?.aborted) return null;
       const key = keyFor(mediaId, opts);
       if (resolved.has(key)) return resolved.get(key) ?? null;
       const pending = inflight.get(key);
-      if (pending) return pending;
-
-      const myGen = generation;
-      const req = ctx
-        .getMediaObjectUrl(mediaId, {
-          maxWidth: opts?.maxWidth ?? defaults.maxWidth,
-          maxHeight: opts?.maxHeight ?? defaults.maxHeight,
-          signal: opts?.signal,
-        })
-        .then((url) => {
-          if (myGen !== generation) {
-            ctx.revokeMediaObjectUrl(url);
-            return null;
+      const request = pending ?? {
+        controller: new AbortController(),
+        subscribers: new Set<Subscriber>(),
+      };
+      const { controller, subscribers } = request;
+      const result = new Promise<string | null>((resolve) => {
+        const finish: Subscriber = (url) => {
+          signal?.removeEventListener('abort', cancel);
+          subscribers.delete(finish);
+          resolve(url);
+        };
+        const cancel = () => {
+          finish(null);
+          if (!subscribers.size) {
+            inflight.delete(key);
+            controller.abort();
           }
-          resolved.set(key, url);
-          return url;
-        })
-        .catch((err) => {
-          if (myGen === generation && !isCancelledError(err)) {
+        };
+        subscribers.add(finish);
+        signal?.addEventListener('abort', cancel, { once: true });
+      });
+      if (pending) return result;
+      inflight.set(key, request);
+      const myGen = generation;
+      const load = async () => {
+        let value: string | null = null;
+        try {
+          const url = await ctx.getMediaObjectUrl(mediaId, {
+            maxWidth: opts?.maxWidth ?? defaults.maxWidth,
+            maxHeight: opts?.maxHeight ?? defaults.maxHeight,
+            signal: controller.signal,
+          });
+          if (myGen !== generation || controller.signal.aborted) {
+            ctx.revokeMediaObjectUrl(url);
+          } else {
+            resolved.set(key, url);
+            value = url;
+          }
+        } catch (err) {
+          if (myGen === generation && !controller.signal.aborted && !isCancelledError(err)) {
             resolved.set(key, null);
           }
-          return null;
-        })
-        .finally(() => {
-          if (inflight.get(key) === req) {
-            inflight.delete(key);
-          }
-        });
-
-      inflight.set(key, req);
-      return req;
+        } finally {
+          if (inflight.get(key) === request) inflight.delete(key);
+          for (const finish of subscribers) finish(value);
+        }
+      };
+      void load();
+      return result;
     },
     clear() {
       generation += 1;
@@ -601,6 +627,10 @@ export function createMediaCache<F extends DataFormat = DataFormat>(
         if (url) ctx.revokeMediaObjectUrl(url);
       }
       resolved.clear();
+      for (const { controller, subscribers } of inflight.values()) {
+        for (const finish of subscribers) finish(null);
+        controller.abort();
+      }
       inflight.clear();
     },
   };
@@ -1283,7 +1313,10 @@ export const OAKS_THEME_CSS = `:root {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  max-width: min(360px, calc(100% - 160px));
+  box-sizing: border-box;
+  max-width: min(360px, calc(100% - 240px));
+  flex-wrap: wrap;
+  overflow: hidden;
   padding: 6px 10px;
   border-radius: var(--oaks-radius);
   background: var(--oaks-surface);
@@ -1328,12 +1361,10 @@ export const OAKS_THEME_CSS = `:root {
 [data-theme="dark"] .oaks-pill-btn:hover {
   color: #0f172a;
 }
-@media (max-width: 480px) {
+@media (max-width: 600px) {
   .oaks-selection-pill {
-    bottom: 60px;
+    bottom: 76px;
     max-width: calc(100% - 28px);
-    flex-wrap: wrap;
-    overflow: hidden;
   }
   .oaks-pill-btn {
     white-space: normal;

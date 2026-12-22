@@ -38,10 +38,12 @@ export interface HybridSearchResult {
  * search (`DataSource.searchRemote`).
  */
 export class HybridPersonSearch {
+  private epoch = 0;
   private entries: IndexedEntry[] = [];
   private byId = new Map<string, IndexedEntry>();
 
   clear(): void {
+    this.epoch++;
     this.entries = [];
     this.byId.clear();
   }
@@ -71,13 +73,16 @@ export class HybridPersonSearch {
   async indexFromDataSource(dataSource: DataSource): Promise<void> {
     this.clear();
     if (dataSource.getSearchablePeople) {
+      const epoch = this.epoch;
       const list = await dataSource.getSearchablePeople();
+      if (epoch !== this.epoch) return;
       this.upsert(list);
     }
   }
 
   /** Synchronous instant local search (< 50 ms even for 50k individuals). */
   searchLocal(rawQuery: string, limit = 25): SearchCandidate[] {
+    if (limit <= 0) return [];
     const q = foldDiacritics(rawQuery.trim());
     if (!q) {
       return this.entries.slice(0, limit).map((e) => e.candidate);
@@ -141,7 +146,7 @@ export class HybridPersonSearch {
     dataSource: DataSource,
     options?: { limit?: number; signal?: AbortSignal },
   ): HybridSearchResult {
-    const limit = options?.limit ?? 25;
+    const limit = Math.max(0, Math.floor(options?.limit ?? 25));
     const local = this.searchLocal(rawQuery, limit);
 
     if (!dataSource.searchRemote || rawQuery.trim().length < 2) {
@@ -154,11 +159,11 @@ export class HybridPersonSearch {
         const seen = new Set(local.map((c) => c.id));
         const merged = [...local];
         for (const hit of remoteHits) {
+          if (merged.length >= limit) break;
           if (!seen.has(hit.id)) {
             seen.add(hit.id);
             merged.push({ ...hit, source: 'remote' });
           }
-          if (merged.length >= limit) break;
         }
         return merged;
       });

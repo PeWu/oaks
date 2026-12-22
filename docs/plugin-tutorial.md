@@ -63,7 +63,7 @@ Update `package.json` with `"type": "module"` and standard scripts:
     "dev": "oaks dev",
     "typecheck": "tsc --noEmit",
     "build": "oaks pack --entry src/index.ts --out dist/plugin.js --manifest manifest.json --manifest-out dist/manifest.json",
-    "validate": "oaks validate --manifest dist/manifest.json --bundle dist/plugin.js"
+    "validate": "oaks validate --registry --manifest dist/manifest.json --bundle dist/plugin.js"
   },
   "dependencies": {
     "@oaksjs/plugin": "^0.1.7"
@@ -92,6 +92,8 @@ Create `tsconfig.json`:
 }
 ```
 
+Use Devtools with `--registry` support (check `npx oaks validate --help`). Plain `oaks validate` allows source defaults and warns on size. `--artifact` checks the raw manifest and digest; `--registry` also rejects bundles above 3 MiB. To smoke-test the local output before setting a hosted URL, run `npm run build`, then `npx oaks dev --no-watch --manifest dist/manifest.json`.
+
 ### 1.3 Create `manifest.json`
 
 Create a source `manifest.json` in your project root. Notice that you **don't** need to maintain `sha256`, `version`, `readme`, or `changelog` here — `oaks pack` and `oaks dev` assemble those automatically from your bundle, `package.json`, `PLUGIN_README.md`, and `CHANGELOG.md`.
@@ -118,7 +120,7 @@ Create a source `manifest.json` in your project root. Notice that you **don't** 
 Create `src/index.ts`:
 
 ```ts
-import { createPlugin, type OaksPluginContext, type SimpleIndividual } from '@oaksjs/plugin';
+import { createPlugin, OaksProtocolError, type OaksPluginContext, type SimpleIndividual } from '@oaksjs/plugin';
 import { formatLifespan } from '@oaksjs/plugin/helpers';
 
 const app = document.getElementById('app')!;
@@ -134,13 +136,25 @@ async function render(personId: string | null, ctx: OaksPluginContext<'simple'>)
     return;
   }
 
-  const { data } = await ctx.getPeople({
-    ids: [personId],
-    depth: 1,
-    includeParents: true,
-    includeSpouses: true,
-    includeChildren: true,
-  });
+  let response;
+  try {
+    response = await ctx.getPeople({
+      ids: [personId],
+      depth: 1,
+      includeParents: true,
+      includeSpouses: true,
+      includeChildren: true,
+    });
+  } catch (error) {
+    if (!(error instanceof OaksProtocolError)) throw error;
+    if (seq !== renderSeq || error.code === 'CANCELLED') return;
+    const retry = document.createElement('button');
+    retry.textContent = 'Retry';
+    retry.onclick = () => void render(personId, ctx);
+    app.replaceChildren('Could not load this person. ', retry);
+    return;
+  }
+  const { data } = response;
 
   // Ignore out-of-order responses if the user navigated while we were waiting
   if (seq !== renderSeq) return;
@@ -438,7 +452,7 @@ When running Topola Studio locally (`pnpm dev` in the `topola-studio` repo), its
 | Pane turns into a red error state when clicking rapidly | A cancelled query rejected with `OaksProtocolError('CANCELLED')` and wasn't caught, or a lifecycle callback threw. | Catch `isCancelledError(err)` (from `@oaksjs/plugin/helpers`) and return early; never let expected errors bubble out of `onRootPersonChange` / `onSettingsChange`. |
 | Exported SVG shows broken portrait images | `blob:` URLs only exist inside the live iframe session. | Run `await inlineSvgBlobImages(svg)` before serializing to SVG. |
 | Clicking an external link does nothing | `window.open()` is blocked by `sandbox="allow-scripts"`. | Call `await ctx.openPersonLink(personId, url)` so the host verifies and opens it safely. |
-| `oaks validate` fails with SHA-256 mismatch or size > 3 MB | `dist/manifest.json` is stale or you bundled a huge dependency. | Re-run `npm run build` (`oaks pack`); check bundle size and trim unused locales/assets. |
+| `oaks validate --registry` fails with SHA-256 mismatch or size > 3 MB | `dist/manifest.json` is stale or you bundled a huge dependency. | Re-run `npm run build` (`oaks pack`); check bundle size and trim unused locales/assets. |
 | Topola Studio fails to fetch your published `plugin.js` | Host didn't send `Access-Control-Allow-Origin: *` (for example, GitHub Release attachment URLs `github.com/.../releases/download/...`). | Host `plugin.js` on a CORS-enabled static host such as **GitHub Pages** (`https://<user>.github.io/<repo>/<tag>/plugin.js`). |
 
 ---
@@ -528,7 +542,7 @@ jobs:
             --manifest manifest.json \
             --manifest-out dist/manifest.json \
             --bundle-url "$BUNDLE_URL"
-          npx oaks validate --manifest dist/manifest.json --bundle dist/plugin.js
+          npx oaks validate --registry --manifest dist/manifest.json --bundle dist/plugin.js
 
       - name: Attest SLSA build provenance
         uses: actions/attest-build-provenance@v2

@@ -46,7 +46,7 @@ npm install -D @oaksjs/devtools typescript
     "dev": "oaks dev",
     "typecheck": "tsc --noEmit",
     "build": "oaks pack --entry src/index.ts --out dist/plugin.js --manifest manifest.json --manifest-out dist/manifest.json",
-    "validate": "oaks validate --manifest dist/manifest.json"
+    "validate": "oaks validate --registry --manifest dist/manifest.json --bundle dist/plugin.js"
   },
   "dependencies": {
     "@oaksjs/plugin": "^0.1.6"
@@ -116,13 +116,14 @@ Every plugin mounts into `<div id="app"></div>` (pre-created by the shell's `src
 ```ts
 import { createPlugin, type OaksPluginContext, type SimpleIndividual } from '@oaksjs/plugin';
 
+import { createRenderController, type RenderToken } from '@oaksjs/plugin/helpers';
+
 const app = document.getElementById('app')!;
 app.style.padding = '24px';
 
-let renderSeq = 0;
+const renders = createRenderController();
 
-async function render(personId: string | null, ctx: OaksPluginContext<'simple'>) {
-  const seq = ++renderSeq;
+async function render(personId: string | null, ctx: OaksPluginContext<'simple'>, token: RenderToken) {
   if (!personId) {
     app.textContent = 'No person selected.';
     return;
@@ -133,8 +134,8 @@ async function render(personId: string | null, ctx: OaksPluginContext<'simple'>)
     depth: 1,
     includeParents: true,
     includeChildren: true,
-  });
-  if (seq !== renderSeq) return; // Discard stale async responses
+  }, { signal: token.signal });
+  if (!token.isCurrent()) return;
 
   const peopleById = new Map(data.individuals.map((p) => [p.id, p]));
   const familiesById = new Map(data.families.map((f) => [f.id, f]));
@@ -183,10 +184,14 @@ async function render(personId: string | null, ctx: OaksPluginContext<'simple'>)
 
 createPlugin<'simple'>({
   async onInit(init, ctx) {
-    await render(init.rootPersonId, ctx);
+    await renders.run((token) => render(init.rootPersonId, ctx, token));
     return { settingsSchema: { sections: [] }, supportedExports: [] };
   },
-  onRootPersonChange: render,
+  onRootPersonChange(id, ctx) {
+    void renders.run((token) => render(id, ctx, token))
+      .catch((err) => ctx.reportFatalError(String(err)));
+  },
+  onDestroy: () => renders.cancel(),
 });
 ```
 
@@ -202,8 +207,8 @@ createPlugin<'simple'>({
 | `onSettingsChange(settings, ctx)` | If using settings | When the user edits a field declared in `settingsSchema`. |
 | `onLocaleChange(locale, ctx)` | No | When the shell changes language. Call `ctx.setSettingsSchema(buildSchema(locale))` to re-localize labels. |
 | `onThemeChange(theme, ctx)` | No | When the shell switches between `'light'` and `'dark'`. |
-| `onExport(format, options, ctx)` | If declaring exports | When the shell requests `'svg' \| 'png' \| 'pdf' \| 'print-html'`. Return `{ mimeType, data, filename? }`. |
-| `onDestroy()` | No | On teardown (clean up timers/listeners; `blob:` URLs from `getMediaObjectUrl` are auto-revoked). |
+| `onExport(format, options, ctx, signal)` | If declaring exports | When the shell requests `'svg' \| 'png' \| 'pdf' \| 'print-html'`. Return `{ mimeType, data, filename? }`. |
+| `onDestroy()` | No | Once on explicit `handle.destroy()` (tracked URLs are revoked). Shell iframe removal does **not** guarantee this callback. |
 
 > **Important error behavior:** Any uncaught exception or rejected promise thrown from `onInit`, `onRootPersonChange`, `onSelectedPersonChange`, `onSettingsChange`, `onLocaleChange`, or `onThemeChange` automatically emits a `fatalError` notification and puts the shell pane into `'error'` state. Always catch expected errors (especially `CANCELLED` from `AbortController`).
 
@@ -316,10 +321,13 @@ if (person.primaryMediaId) {
 
 ### 3.4 Exports (`svg`, `png`, `pdf`, `print-html`)
 
-Declare supported formats in `ReadyPayload.supportedExports` and implement `onExport(format, options, ctx)`. Return a `string` for text formats (`svg`, `print-html`) or an `ArrayBuffer` for binary formats (`png`, `pdf` — transferred zero-copy over `MessagePort`):
+The SDK awaits prior state callbacks before starting an export, not work those callbacks schedule in the background. Later state changes, query replies and cancellation remain live. For an export of the latest requested view, capture the current render promise on entry, await it, and reject if it failed or was superseded. Snapshot the completed model or clone the DOM **before** asynchronous encoding. On timeout or host abort, the SDK aborts `signal`; forward it to queries and check it between expensive steps.
+
+Declare supported formats in `ReadyPayload.supportedExports` and implement `onExport(format, options, ctx, signal)`. Return a `string` for text formats (`svg`, `print-html`) or an `ArrayBuffer` for binary formats (`png`, `pdf` — transferred zero-copy over `MessagePort`):
 
 ```ts
-async onExport(format, options) {
+async onExport(format, options, ctx, signal) {
+  signal?.throwIfAborted();
   if (format === 'svg') {
     const svgText = new XMLSerializer().serializeToString(svgElement);
     return { mimeType: 'image/svg+xml', data: svgText, filename: 'chart.svg' };
@@ -330,6 +338,7 @@ async onExport(format, options) {
     const blob = await new Promise<Blob>((resolve, reject) =>
       canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png'),
     );
+    signal?.throwIfAborted();
     return { mimeType: 'image/png', data: await blob.arrayBuffer(), filename: 'chart.png' };
   }
   if (format === 'print-html') {
@@ -346,6 +355,8 @@ async onExport(format, options) {
 > **Tip for SVG/PNG/PDF exports:** Inline any `blob:` portrait `<image href="blob:...">` as `data:` URIs before serializing standalone SVG, and strip interactive UI chrome (such as zoom toolbars or collapse buttons).
 
 ### 3.5 Query Cancellation (`OaksProtocolError`) & Partial Datasets
+
+State callbacks run in order and the SDK awaits returned promises. To let the next selection supersede a slow load, update state synchronously, start `createRenderController().run` on a **shared** controller and return immediately (see §2.1). Guard every paint with `token.isCurrent()` and handle background failures. Persist plugin state during interaction with `ctx.setPluginState`, not in a final teardown callback. The SDK synchronizes the iframe document language before init and locale callbacks; pass `{ syncDocumentLanguage: false }` if your content uses a different language.
 
 Pass an `AbortController` signal to queries during rapid navigation so the shell cancels obsolete upstream calls. Aborting a query rejects with `OaksProtocolError` (`code === 'CANCELLED'`), so **always catch cancellation** to avoid triggering `fatalError`:
 
@@ -390,7 +401,7 @@ To avoid repeating boilerplate across plugins while keeping core `@oaksjs/plugin
 
 - **Safe escaping & sanitization:** `escapeHtml`, `escapeXml`, `formatPersonDisplayName`, `sanitizeSex`, `sanitizeCssColor`, `isColorDark`
 - **Auto-mount & settings:** `autoMountPlugin` (skips mounting under Node/Vitest), `mergeSettings`, `isPartialSubgraph`
-- **Bundled CSS & assets:** `injectStyle` + ambient declarations via `/// <reference types="@oaksjs/plugin/assets" />` (or `import type {} from '@oaksjs/plugin/assets'`)
+- **Bundled CSS & assets:** `injectStyle` + ambient declarations via `/// <reference types="@oaksjs/plugin/assets" />`
 - **Dates & lifespans:** `formatSimpleDate`, `formatYear`, `formatLifespan`
 - **Graph indexing & lazy merging:** `indexSimpleData`, `mergeSimpleData`
 - **Portrait caching:** `createMediaCache`
@@ -451,8 +462,10 @@ npx oaks pack --out dist/plugin.js --manifest manifest.json --manifest-out dist/
   --bundle-url "https://example.github.io/my-plugin/v0.1.0/plugin.js"
 
 # Validate the built dist/manifest.json & bundle SHA-256 without rebuilding:
-npx oaks validate --manifest dist/manifest.json
+npx oaks validate --registry --manifest dist/manifest.json --bundle dist/plugin.js
 ```
+
+Plain `validate` checks authoring inputs and can infer missing fields. Use `--artifact` to check the complete shipped manifest and bundle digest, or `--registry` to also enforce the distribution budget.
 
 Built-in esbuild asset loaders: `.css` → `'text'`, `.svg` → `'text'`, and `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.woff`, `.woff2`, `.ttf` → `'dataurl'`.
 
@@ -542,8 +555,8 @@ Run `npx oaks dev` in your standalone plugin directory to exercise your plugin i
 # Interactive development with in-memory rebuilds on save:
 npx oaks dev --port 4173
 
-# Test a pre-built release bundle without watching:
-npx oaks dev --no-watch --port 4173
+# Test the local pack BEFORE replacing its relative bundleUrl with a hosted URL:
+npx oaks dev --no-watch --manifest dist/manifest.json --port 4173
 ```
 
 You can also point Playwright directly at `http://127.0.0.1:4173/` (waiting for `#status-pill.status-ready` rather than `networkidle`, since `oaks dev` keeps a live-reload SSE stream open) to automate visual, CSP, settings, and export checks in CI.
@@ -567,7 +580,7 @@ For instant module-level HMR while styling or iterating on complex UIs:
 
 - [ ] `tsc --noEmit` passes with `strict: true`.
 - [ ] `oaks pack --manifest-out dist/manifest.json` (or `npm run build`) succeeds and prints `[oaks pack] OK <id>: <N> bytes, sha256=...`.
-- [ ] `oaks validate --manifest dist/manifest.json` passes (valid manifest schema, matching SHA-256, within size budget).
+- [ ] `oaks validate --registry --manifest dist/manifest.json --bundle dist/plugin.js` passes (valid manifest schema, matching SHA-256, within size budget).
 - [ ] Renders cleanly inside `oaks dev` (`<iframe sandbox="allow-scripts">`) with zero console/CSP errors.
 - [ ] Clicking a person updates selection (`selectPerson`) or re-roots (`setRootPerson`) and responds cleanly to `onRootPersonChange`.
 - [ ] Handles `rootPersonId: null`, single-person trees, `complete: false`, and `OaksProtocolError('CANCELLED')` without crashing.

@@ -1,7 +1,7 @@
 import type { OpenPersonLinkResult } from '@oaksjs/plugin/types';
 import type { DataSource } from './datasource-interface.js';
 
-/** Custom window-opening callback used by `validateAndOpenPersonLink` (defaults to `window.open`). */
+/** Return true after dispatch (including noopener); false or a legacy null result signals refusal. */
 export type WindowOpener = (url: string) => unknown;
 
 /** Extended `OpenPersonLinkResult` including the normalized URL when validation succeeds. */
@@ -37,30 +37,24 @@ function defaultWindowOpener(href: string): unknown {
     return true;
   }
   if (typeof window !== 'undefined' && typeof window.open === 'function') {
-    const win = window.open(href, '_blank');
-    if (win) {
-      try {
-        win.opener = null;
-      } catch {
-        // ignore cross-origin restrictions
-      }
-    }
-    return win;
+    window.open(href, '_blank', 'noopener,noreferrer');
+    return true;
   }
-  return null;
+  return false;
 }
 
 /**
  * Validates that `url` is an `http:` or `https:` URL whose normalized `URL.href`
  * matches either `dataSource.getPersonUrl(personId)` or one of
  * `dataSource.getPersonWebLinks(personId)`. Opens it safely with
- * `noopener,noreferrer` and reports `popup_blocked` if blocked.
+ * `noopener,noreferrer` and reports `popup_blocked` only for explicit refusal.
  */
 export async function validateAndOpenPersonLink(
   dataSource: DataSource,
   personId: string,
   url: string,
   opener?: WindowOpener,
+  signal?: AbortSignal,
 ): Promise<LinkValidationOutcome> {
   const requestedHref = normalizeHttpUrl(url);
   if (!requestedHref) {
@@ -69,6 +63,7 @@ export async function validateAndOpenPersonLink(
 
   const allowed = new Set<string>();
   const primary = await dataSource.getPersonUrl(personId);
+  if (signal?.aborted) return { opened: false, reason: 'rejected' };
   if (primary) {
     const norm = normalizeHttpUrl(primary);
     if (norm) allowed.add(norm);
@@ -79,14 +74,13 @@ export async function validateAndOpenPersonLink(
     if (norm) allowed.add(norm);
   }
 
-  if (!allowed.has(requestedHref)) {
+  if (signal?.aborted || !allowed.has(requestedHref)) {
     return { opened: false, reason: 'rejected' };
   }
 
   const openFn: WindowOpener = opener ?? defaultWindowOpener;
 
-  const openedWindow = openFn(requestedHref);
-  if (!openedWindow) {
+  if (!openFn(requestedHref)) {
     return { opened: false, reason: 'popup_blocked', normalizedUrl: requestedHref };
   }
   return { opened: true, normalizedUrl: requestedHref };

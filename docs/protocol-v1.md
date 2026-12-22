@@ -104,7 +104,7 @@ When a manifest is fetched from a URL (via `PluginBundleLoader.fetchManifest(man
 ### 3.2 Developer Mode (`http://localhost:<port>`)
 - Mounts a live mutable `http://localhost:<port>` or `http://127.0.0.1:<port>` iframe with **no `sandbox` attribute** (explicitly bypassing `srcdoc`, CSP, and SHA-256 so Vite HMR works). Shells MUST display a visible warning banner, reject any non-localhost URL, and never ship Dev Mode `frame-src` relaxation in production.
 - When the plugin calls `createPlugin(...)` inside Dev Mode, it posts `{ type: 'oaks:dev-ready', protocolVersion: '1' }` to `window.parent` so the shell can transfer `port2` as soon as the plugin script is ready (resolving any startup race around `iframe.onload`; a full-page reload inside the dev iframe requires calling `session.reload()` or `mountDevMode(...)`).
-- Upon `iframe.onload` (or `oaks:dev-ready`), the shell transfers `port2` via `postMessage({ type: 'oaks:bootstrap', protocolVersion: '1', bootstrapToken }, devOrigin, [port2])` (with no `bundleText`).
+- Upon `iframe.onload` (or `oaks:dev-ready`), the shell transfers `port2` via `postMessage({ type: 'oaks:bootstrap', protocolVersion: '1', bootstrapToken }, devOrigin, [port2])` (with no `bundleText`). If load fired first and no `booted` has arrived, a late `oaks:dev-ready` gets one additional channel. The first `booted` wins; the shell closes the other port and sends `init` once.
 - `@oaksjs/plugin` validates `event.source === window.parent`, `data.type === 'oaks:bootstrap'`, `data.protocolVersion === '1'`, and `ev.ports[0]`, then removes its `window` listener and attaches `port2`.
 
 ### 3.3 Startup Ordering & Boot Timeout
@@ -114,6 +114,7 @@ When a manifest is fetched from a URL (via `PluginBundleLoader.fetchManifest(man
 4. Shell enforces a configurable boot timeout (`bootTimeoutMs`, default `10_000 ms`). On timeout, the shell MUST tear down and remove the iframe, close `port1`, abort pending requests, and enter `'error'` state.
 
 ### 3.4 Lifecycle Rules
+- **Teardown:** Removing the iframe is not an RPC and does not guarantee a final plugin callback. Only explicit SDK handle destruction calls `onDestroy`; persist state during normal interaction.
 - **DataSource switch (`switchDataSource`):** The shell MUST destroy the iframe, abort all in-flight queries, close `MessagePort`s, reset the source `QueryCache`, and boot a fresh iframe from the cached verified bundle. Zero global JS state may survive across trees.
 - **In-place updates:** Changes to `rootPerson`, `selectedPerson`, `settings`, `locale`, and `theme` are pushed over the active `MessagePort` without recreating the iframe.
 
@@ -143,7 +144,7 @@ type NotificationMessage = { kind: 'notification'; method: string; params?: unkn
 | `setSettings` | `{ settings: SettingsValues }` | Pushes updated plugin setting values (replaces the settings object) |
 | `setLocale` | `{ locale: string }` | Pushes BCP-47 locale string (e.g. `"en"`, `"pl"`) |
 | `setTheme` | `{ theme: "light" \| "dark" }` | Pushes color theme |
-| `cancelRequest` | `{ requestId: string }` | Reserved for future shell-initiated RPC cancellation (currently a no-op in `@oaksjs/plugin`) |
+| `cancelRequest` | `{ requestId: string }` | Cooperatively cancels an export on timeout or host abort. The SDK aborts the fourth `onExport` argument (`AbortSignal`). |
 
 ### 4.2 Notifications: Plugin → Shell
 
@@ -465,6 +466,9 @@ Params: `{ personId: string, generations: number }`
 - `generations: k` → root person + up to `k` descendant generations + connecting `Family` records and spouses needed to represent those families.
 
 ### 6.4 `getAll`
+
+The shell caches by root and target format within a source-specific query cache. An eager adapter may declare `getAllScope: 'dataset'` to share identical full responses across roots (as GEDCOM does). Lazy results remain root-specific. Never share a query cache between different datasets.
+
 - On eager sources (`isEager: true`, e.g. local GEDCOM/GEDZIP or GEDCOM URL): returns the full dataset with `complete: true`.
 - On lazy remote sources (`isEager: false`, e.g. WikiTree): returns a bounded slice around the active root person with `complete: false` and `scope` metadata.
 
@@ -490,10 +494,11 @@ At boot, `negotiateFormat(sourceNativeFormat, manifest.supportedFormats)` picks 
 - The shell parses `url` via `new URL(url)` and requires `http:` or `https:`.
 - The shell queries `dataSource.getPersonUrl(personId)` and `dataSource.getPersonWebLinks(personId)` and requires an **exact normalized `new URL(u).href` match**.
 - Mismatches return `{ opened: false, reason: "rejected" }`.
-- Valid URLs open via `window.open(normalizedUrl, "_blank", "noopener,noreferrer")`. If blocked by a popup blocker (`window.open` returns `null`), the shell returns `{ opened: false, reason: "popup_blocked" }` and triggers `onPopupBlocked` so the host can display a user-clickable fallback link.
+- The default opener dispatches an isolated `target="_blank" rel="noopener noreferrer"` anchor. `opened: true` means dispatched, not proof of navigation or completion. A custom opener must return a truthy value after dispatch. Return `false` to explicitly refuse dispatch (`popup_blocked`, triggering `onPopupBlocked`); legacy falsy results retain this behavior. Do not forward `window.open` with `noopener` directly: its `null` result is inconclusive, so return `true` after invoking it. The shell drops pending opens when the requesting session is cancelled or removed.
 
 ### 8.3 `export(format, options)` & Isolated Print
 - Shell invokes RPC `export` with `format: "svg" | "png" | "pdf" | "print-html"` and optional `options?: ExportOptions`.
+- The SDK waits for previously received state callbacks to finish before starting `onExport`. It does not block RPC replies, cancellation, or later notifications. Plugins must handle their own asynchronous render readiness and capture a consistent snapshot.
 - When `result.data` is an `ArrayBuffer`, `@oaksjs/plugin` transfers it zero-copy over `MessagePort` (`[result.data]`).
 - For `print-html`, the shell MUST render the returned HTML inside a hidden print iframe with `sandbox="allow-same-origin allow-modals"` (**never** `allow-scripts`) and prepend:
   ```html

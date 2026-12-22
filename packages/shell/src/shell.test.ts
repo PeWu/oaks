@@ -620,6 +620,9 @@ describe('External link validation, MediaProxy LRU, RateLimiter & Hybrid Search'
     expect(
       await validateAndOpenPersonLink(ds, 'I1', 'https://example.org/profile/1', () => null),
     ).toMatchObject({ opened: false, reason: 'popup_blocked' });
+    expect(
+      await validateAndOpenPersonLink(ds, 'I1', 'https://example.org/profile/1', () => false),
+    ).toMatchObject({ opened: false, reason: 'popup_blocked' });
 
     // Default opener opens via <a target="_blank" rel="noopener noreferrer"> without false popup_blocked
     const clicked: Array<{ href: string; target: string; rel: string }> = [];

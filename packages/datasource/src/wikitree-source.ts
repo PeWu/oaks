@@ -155,7 +155,6 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
   private readonly fetchImpl: typeof fetch;
 
   private readonly profileCache = new Map<string, WikiTreePerson>();
-  private readonly idToName = new Map<number, string>();
   private usedCorsProxy = false;
   private proxyOrigin?: string;
 
@@ -314,15 +313,10 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
       this.profileCache.delete(name);
     }
     this.profileCache.set(name, person);
-    if (person.Id) this.idToName.set(person.Id, name);
     while (this.profileCache.size > MAX_PROFILE_CACHE_SIZE) {
       const oldestKey = this.profileCache.keys().next().value;
       if (oldestKey === undefined) break;
-      const evicted = this.profileCache.get(oldestKey);
       this.profileCache.delete(oldestKey);
-      if (evicted?.Id && this.idToName.get(evicted.Id) === oldestKey) {
-        this.idToName.delete(evicted.Id);
-      }
     }
   }
 
@@ -338,7 +332,6 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
       ...normalizeCollection(p.Siblings),
     ]) {
       if (rel?.Name) {
-        if (rel.Id) this.idToName.set(rel.Id, rel.Name);
         if (!this.profileCache.has(rel.Name)) {
           this.setCachedProfile(rel.Name, rel);
         }
@@ -437,147 +430,90 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
   ): Promise<SubgraphResponse<WikiTreeData>> {
     if (options?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const depth = Math.max(0, Math.floor(params.depth ?? 0));
-    const collected = new Map<string, WikiTreePerson>();
-
-    const frontier = Array.from(new Set(params.ids));
-    // Always fetch requested IDs
-    const {
-      people: initial,
-      rawPeople,
-      resultByKey,
-    } = await this.fetchPeopleApiRaw(
-      frontier,
-      depth > 0
-        ? {
-            ...(params.includeParents ? { ancestors: '1' } : {}),
-            ...(params.includeChildren ? { descendants: '1' } : {}),
-            ...(params.includeSpouses ||
-            params.includeSiblings ||
-            params.includeChildren ||
-            params.includeParents
-              ? { nuclear: '1' }
-              : {}),
-          }
-        : {},
-      options?.signal,
-    );
-
-    const requestedSet = new Set(params.ids);
-    for (const p of initial) {
-      if (depth === 0) {
-        if (requestedSet.has(p.Name)) collected.set(p.Name, p);
-      } else {
-        collected.set(p.Name, p);
-      }
-    }
-
-    if (collected.size === 0 && frontier.length === 1) {
-      const rootErr = this.detectRootProfileError(frontier[0]!, rawPeople, resultByKey);
-      if (rootErr) throw rootErr;
-    }
-
-    if (depth === 0) {
-      // Depth 0: return ONLY the requested IDs
-      return this.wrapData(Array.from(collected.values()), false, {
-        rootPersonId: params.ids[0],
-        truncated: false,
-      });
-    }
-
-    // Index known profiles by numeric Father/Mother ID because WikiTree `action=getPeople`
-    // returns a flat `people` map without nested `Children`/`Siblings` arrays.
-    const byParentNumId = new Map<number, WikiTreePerson[]>();
-    const indexByParent = (people: Iterable<WikiTreePerson>) => {
-      for (const candidate of people) {
-        if (!candidate?.Name) continue;
-        if (candidate.Father) {
-          const arr = byParentNumId.get(candidate.Father) ?? [];
-          if (!arr.some((x) => x.Name === candidate.Name)) {
-            arr.push(candidate);
-            byParentNumId.set(candidate.Father, arr);
-          }
-        }
-        if (candidate.Mother) {
-          const arr = byParentNumId.get(candidate.Mother) ?? [];
-          if (!arr.some((x) => x.Name === candidate.Name)) {
-            arr.push(candidate);
-            byParentNumId.set(candidate.Mother, arr);
-          }
-        }
-      }
+    const relations = {
+      ...(params.includeParents ? { ancestors: '1' } : {}),
+      ...(params.includeChildren ? { descendants: '1' } : {}),
+      ...(params.includeSpouses ||
+      params.includeSiblings ||
+      params.includeChildren ||
+      params.includeParents
+        ? { nuclear: '1' }
+        : {}),
     };
-    indexByParent(this.profileCache.values());
-
-    // Filter step-1 expansion strictly to enabled relation flags
+    // Only rows from this query establish relationships. A cached profile does
+    // not mean its neighborhood has been expanded (especially for flat rows).
     const result = new Map<string, WikiTreePerson>();
-    let currentLayer = new Set<string>();
-    for (const id of params.ids) {
-      const p = this.profileCache.get(id) ?? collected.get(id);
-      if (p) {
-        result.set(p.Name, p);
-        currentLayer.add(p.Name);
-      }
-    }
-
-    for (let step = 0; step < depth && currentLayer.size > 0; step++) {
+    let frontier = [...new Set(params.ids)];
+    for (let step = 0; frontier.length && (step === 0 || step < depth); step++) {
       if (options?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      const nextLayer = new Set<string>();
-      const missingKeys: string[] = [];
-
-      for (const name of currentLayer) {
-        const p = result.get(name) ?? this.profileCache.get(name);
+      const { people, rawPeople, resultByKey } = await this.fetchPeopleApiRaw(
+        frontier,
+        depth ? relations : {},
+        options?.signal,
+      );
+      const byName = new Map(people.map((p) => [p.Name, p]));
+      const byId = new Map<number, WikiTreePerson>();
+      const byParent = new Map<number, WikiTreePerson[]>();
+      for (const p of people) {
+        if (p.Id) byId.set(p.Id, p);
+        for (const id of [p.Father, p.Mother]) {
+          if (!id) continue;
+          const children = byParent.get(id) ?? [];
+          children.push(p);
+          byParent.set(id, children);
+        }
+      }
+      if (step === 0 && frontier.length === 1 && !byName.has(frontier[0]!)) {
+        const error = this.detectRootProfileError(frontier[0]!, rawPeople, resultByKey);
+        if (error) throw error;
+      }
+      for (const name of frontier) {
+        const p = byName.get(name);
+        if (p) result.set(name, p);
+      }
+      if (!depth) break;
+      const next: string[] = [];
+      const missingParents = new Set<number>();
+      const add = (p: WikiTreePerson) => {
+        if (!p?.Name || result.has(p.Name)) return;
+        result.set(p.Name, byName.get(p.Name) ?? p);
+        next.push(p.Name);
+      };
+      for (const name of frontier) {
+        const p = result.get(name);
         if (!p) continue;
-
-        const addNeighbor = (n: WikiTreePerson | undefined, fallbackId?: number) => {
-          const targetName = n?.Name ?? (fallbackId ? this.idToName.get(fallbackId) : undefined);
-          if (!targetName) return;
-          if (!result.has(targetName)) {
-            const cached = this.profileCache.get(targetName) ?? n;
-            if (cached) {
-              result.set(targetName, cached);
-              nextLayer.add(targetName);
-            } else {
-              missingKeys.push(targetName);
-              nextLayer.add(targetName);
-            }
-          }
-        };
-
         if (params.includeParents) {
-          for (const par of normalizeCollection(p.Parents)) addNeighbor(par);
-          if (p.Father) addNeighbor(undefined, p.Father);
-          if (p.Mother) addNeighbor(undefined, p.Mother);
-        }
-        if (params.includeSpouses) {
-          for (const sp of normalizeCollection(p.Spouses)) addNeighbor(sp);
-        }
-        if (params.includeChildren) {
-          for (const ch of normalizeCollection(p.Children)) addNeighbor(ch);
-          if (p.Id) {
-            for (const ch of byParentNumId.get(p.Id) ?? []) addNeighbor(ch);
+          const parents = normalizeCollection(p.Parents);
+          parents.forEach(add);
+          for (const id of [p.Father, p.Mother]) {
+            if (!id || id < 0) continue;
+            const parent = byId.get(id) ?? parents.find((parent) => parent.Id === id);
+            if (parent) add(parent);
+            else missingParents.add(id);
           }
+        }
+        if (params.includeSpouses) normalizeCollection(p.Spouses).forEach(add);
+        if (params.includeChildren) {
+          normalizeCollection(p.Children).forEach(add);
+          if (p.Id) byParent.get(p.Id)?.forEach(add);
         }
         if (params.includeSiblings) {
-          for (const sib of normalizeCollection(p.Siblings)) addNeighbor(sib);
-          if (p.Father) {
-            for (const sib of byParentNumId.get(p.Father) ?? []) {
-              if (sib.Name !== p.Name) addNeighbor(sib);
-            }
-          }
-          if (p.Mother) {
-            for (const sib of byParentNumId.get(p.Mother) ?? []) {
-              if (sib.Name !== p.Name) addNeighbor(sib);
-            }
-          }
+          normalizeCollection(p.Siblings).forEach(add);
+          if (p.Father) byParent.get(p.Father)?.forEach(add);
+          if (p.Mother) byParent.get(p.Mother)?.forEach(add);
         }
       }
-
-      if (missingKeys.length > 0) {
-        const fetched = await this.fetchPeopleApi(missingKeys, { nuclear: '1' }, options?.signal);
-        for (const p of fetched) result.set(p.Name, p);
-        indexByParent(fetched);
+      if (missingParents.size) {
+        const parents = await this.fetchPeopleApi(
+          [...missingParents].map(String),
+          {},
+          options?.signal,
+        );
+        for (const parent of parents) {
+          if (parent.Id && missingParents.has(parent.Id)) add(parent);
+        }
       }
-      currentLayer = nextLayer;
+      frontier = next;
     }
 
     return this.wrapData(Array.from(result.values()), false, {
@@ -713,6 +649,7 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
 
     const included = new Map<string, WikiTreePerson>();
     included.set(root.Name, root);
+    const descended = new Set([root.Name]);
     let frontier: WikiTreePerson[] = [root];
 
     for (let g = 0; g < gens && frontier.length > 0; g++) {
@@ -730,7 +667,8 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
         ];
         for (const ch of children) {
           const fullCh = byName.get(ch.Name) ?? this.profileCache.get(ch.Name) ?? ch;
-          if (fullCh.Name && !included.has(fullCh.Name)) {
+          if (fullCh.Name && !descended.has(fullCh.Name)) {
+            descended.add(fullCh.Name);
             included.set(fullCh.Name, fullCh);
             next.push(fullCh);
           }

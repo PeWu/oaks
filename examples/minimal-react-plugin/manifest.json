@@ -7,7 +7,7 @@
   "license": "Apache-2.0",
   "protocolVersion": "1",
   "bundleUrl": "./dist/plugin.js",
-  "sha256": "8359bc1639d2c9fd0ed43bb65eddbd86da632d3b824a7d1c1cc1f82cc1a16127",
+  "sha256": "cfc285626e3076d8166630ef0210033eb5aa5fe32305ee70c008d25a827aa79e",
   "networkAccess": [],
   "supportedFormats": [
     "simple"

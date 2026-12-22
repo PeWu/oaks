@@ -1,5 +1,10 @@
 import { createRoot } from 'react-dom/client';
-import { createPlugin, type OaksPluginContext, type SimpleIndividual } from '@oaksjs/plugin';
+import {
+  createPlugin,
+  OaksProtocolError,
+  type OaksPluginContext,
+  type SimpleIndividual,
+} from '@oaksjs/plugin';
 
 type ViewState =
   | { status: 'empty' }
@@ -78,12 +83,26 @@ async function render(personId: string | null, ctx: OaksPluginContext<'simple'>)
     return;
   }
 
-  const { data } = await ctx.getPeople({
-    ids: [personId],
-    depth: 1,
-    includeParents: true,
-    includeChildren: true,
-  });
+  let response;
+  try {
+    response = await ctx.getPeople({
+      ids: [personId],
+      depth: 1,
+      includeParents: true,
+      includeChildren: true,
+    });
+  } catch (error) {
+    if (!(error instanceof OaksProtocolError)) throw error;
+    if (seq !== renderSeq || error.code === 'CANCELLED') return;
+    root.render(
+      <div role="alert">
+        Could not load this person.{' '}
+        <button onClick={() => void render(personId, ctx)}>Retry</button>
+      </div>,
+    );
+    return;
+  }
+  const { data } = response;
   if (seq !== renderSeq) return;
 
   const peopleById = new Map(data.individuals.map((p) => [p.id, p]));

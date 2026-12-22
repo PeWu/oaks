@@ -128,6 +128,15 @@ function prepareTreeRecords(
     mediaFiles: extracted.mediaFiles,
   });
 
+  // Never overwrite a previous good snapshot with a rejected empty import.
+  // Both backing stores prepare their records before opening the write transaction.
+  if (customId !== undefined && dataSource.individualCount === 0) {
+    dataSource.dispose();
+    throw Object.assign(new Error('Cannot replace a stored tree with an empty dataset'), {
+      code: 'NO_INDIVIDUALS',
+    });
+  }
+
   const media: StoredMediaEntry[] = [];
   let byteSize = new TextEncoder().encode(extracted.gedcomText).byteLength;
   for (const [key, entry] of extracted.mediaFiles.entries()) {

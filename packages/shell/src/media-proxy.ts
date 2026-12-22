@@ -23,6 +23,7 @@ export class MediaProxy {
   private readonly cache = new Map<string, CachedMedia>();
   private readonly maxBytes: number;
   private currentBytes = 0;
+  private generation = 0;
 
   constructor(options?: MediaProxyOptions) {
     this.maxBytes = Math.max(1024, options?.maxBytes ?? 32 * 1024 * 1024);
@@ -33,14 +34,15 @@ export class MediaProxy {
     params: GetMediaParams,
     signal?: AbortSignal,
   ): Promise<MediaResponse | null> {
-    const rawKey = `${dataSource.id}::${params.mediaId}`;
+    const generation = this.generation;
+    const rawKey = JSON.stringify([dataSource.id, params.mediaId]);
     let entry = this.getFromCache(rawKey);
     if (!entry) {
       const asset = await dataSource.getMedia(params.mediaId, { signal });
       if (!asset) return null;
       const bytes = new Uint8Array(asset.data);
       entry = { mimeType: asset.mimeType, bytes, byteLength: bytes.byteLength };
-      this.putInCache(rawKey, entry);
+      if (generation === this.generation && !signal?.aborted) this.putInCache(rawKey, entry);
     }
 
     if (
@@ -105,6 +107,7 @@ export class MediaProxy {
   }
 
   clear(): void {
+    this.generation++;
     this.cache.clear();
     this.currentBytes = 0;
   }

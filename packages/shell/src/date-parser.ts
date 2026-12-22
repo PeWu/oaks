@@ -427,7 +427,7 @@ export function parseGedcomDateToSimple(rawInput: string | undefined): SimpleDat
     }
     const startOnly = parseSingleParts(tokens.slice(1));
     if (hasAnyPart(startOnly.parts)) {
-      return { qualifier: 'after', ...startOnly.parts, raw };
+      return { qualifier: 'from_to', ...startOnly.parts, raw };
     }
     return { raw };
   }
@@ -436,7 +436,7 @@ export function parseGedcomDateToSimple(rawInput: string | undefined): SimpleDat
   if (firstLower === 'to') {
     const endOnly = parseSingleParts(tokens.slice(1));
     if (hasAnyPart(endOnly.parts)) {
-      return { qualifier: 'before', ...endOnly.parts, raw };
+      return { qualifier: 'from_to', end: endOnly.parts, raw };
     }
     return { raw };
   }

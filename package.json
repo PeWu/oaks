@@ -14,6 +14,7 @@
     "build:examples": "pnpm --filter minimal-plugin build && pnpm --filter minimal-react-plugin build && pnpm --filter minimal-shell build",
     "dev:examples": "pnpm build && pnpm --filter minimal-plugin build && pnpm --filter minimal-react-plugin build && pnpm --filter minimal-shell dev",
     "test": "vitest run",
+    "test:consumer": "node scripts/test-consumer.mjs",
     "test:e2e": "pnpm build:fixtures && pnpm --filter minimal-plugin build && playwright test",
     "typecheck": "pnpm --filter @oaksjs/plugin typecheck && pnpm --filter @oaksjs/shell typecheck && pnpm --filter @oaksjs/datasource typecheck && pnpm --filter @oaksjs/devtools typecheck",
     "format": "prettier --write .",
@@ -26,7 +27,7 @@
   "devDependencies": {
     "@changesets/cli": "^2.29.4",
     "@oaksjs/datasource": "^0.2.1",
-    "@oaksjs/devtools": "^0.2.1",
+    "@oaksjs/devtools": "workspace:*",
     "@oaksjs/plugin": "^0.1.0",
     "@oaksjs/shell": "^0.2.1",
     "@playwright/test": "1.58.2",

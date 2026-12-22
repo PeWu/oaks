@@ -39,6 +39,8 @@ export interface DataSource<F extends DataFormat = DataFormat> {
   readonly label: string;
   readonly nativeFormat: F;
   readonly isEager: boolean;
+  /** Opt in only when eager getAll returns the same full graph for every root. */
+  readonly getAllScope?: 'root' | 'dataset';
 
   getSourceInfo(): SourceInfo;
   getDefaultRootPersonId(): Promise<string | null>;

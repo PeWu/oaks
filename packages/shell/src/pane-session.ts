@@ -79,7 +79,7 @@ export interface PaneSessionOptions {
   mediaProxy?: MediaProxy;
   /** Shared QueryCache per DataSource. */
   queryCache?: QueryCache;
-  /** Custom window opener (defaults to `window.open(..., '_blank', 'noopener,noreferrer')`). */
+  /** Custom opener; return false for explicit refusal. Defaults to an isolated anchor. */
   windowOpener?: WindowOpener;
   /** Testing only: allow http://localhost[:port] in manifest.networkAccess. */
   allowLocalHttpNetworkAccess?: boolean;
@@ -134,6 +134,7 @@ export class PaneSession {
   private readyPayload: ReadyPayload | null = null;
   private iframe: HTMLIFrameElement | null = null;
   private port: MessagePort | null = null;
+  private devCandidate: MessagePort | null = null;
   private bootTimer: ReturnType<typeof setTimeout> | null = null;
   private windowListener: ((ev: MessageEvent) => void) | null = null;
   private readonly inflight = new Map<string, AbortController>();
@@ -558,9 +559,17 @@ export class PaneSession {
 
       const attachPortListener = (targetPort: MessagePort) => {
         targetPort.onmessage = (ev: MessageEvent<PluginToShellMessage>) => {
-          if (this.sessionEpoch !== myEpoch || this.port !== targetPort) return;
+          if (this.sessionEpoch !== myEpoch) return;
           const msg = ev.data;
           if (!msg || typeof msg !== 'object') return;
+          if (this.devCandidate && msg.kind === 'notification' && msg.method === 'booted') {
+            // A late dev-ready can race the first port's booted notification.
+            const spare = targetPort === this.port ? this.devCandidate : this.port;
+            this.port = targetPort;
+            this.devCandidate = null;
+            spare?.close();
+          }
+          if (this.port !== targetPort) return;
           this.emitTrace('plugin->shell', msg);
 
           if (msg.kind === 'notification') {
@@ -705,14 +714,9 @@ export class PaneSession {
         if (portTransferred) {
           // In Dev Mode, async framework mounts (e.g. React useEffect) may emit oaks:dev-ready
           // after iframe.onload already sent a port; issue a fresh MessageChannel if still booting.
-          if (!recreateForLateDevReady || initSent) return;
-          try {
-            this.port?.close();
-          } catch {
-            // ignore
-          }
+          if (!recreateForLateDevReady || initSent || this.devCandidate) return;
           channel = new MessageChannel();
-          this.port = channel.port1;
+          this.devCandidate = channel.port1;
           attachPortListener(channel.port1);
         }
         portTransferred = true;
@@ -823,7 +827,11 @@ export class PaneSession {
           }
           const cacheKey = QueryCache.normalizeKey(req.method, {
             params: req.params ?? {},
-            root: req.method === 'getAll' ? this.rootPersonId : undefined,
+            root:
+              req.method === 'getAll' &&
+              !(this.dataSource.isEager && this.dataSource.getAllScope === 'dataset')
+                ? this.rootPersonId
+                : undefined,
             format: activeFormat,
           });
           const cached = this.queryCache.get(cacheKey);
@@ -878,7 +886,12 @@ export class PaneSession {
             req.params.personId,
             req.params.url,
             this.windowOpener,
+            ac.signal,
           );
+          if (isStale() || ac.signal.aborted) {
+            respondErr({ code: 'CANCELLED', message: 'Request cancelled' });
+            return;
+          }
           if (outcome.reason === 'popup_blocked' && outcome.normalizedUrl) {
             this.callbacks.onPopupBlocked?.({
               personId: req.params.personId,
@@ -1104,6 +1117,8 @@ export class PaneSession {
     }
     this.pendingExports.clear();
     this.allowedQueries = null;
+    this.devCandidate?.close();
+    this.devCandidate = null;
     if (this.port) {
       try {
         this.port.close();
