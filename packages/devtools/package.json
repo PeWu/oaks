@@ -1,6 +1,6 @@
 {
   "name": "@oaksjs/devtools",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "OAKS v1 plugin developer toolkit: single-file bundler (oaks pack), manifest validator, local Dev Shell with live MessagePort inspector, and mock/lazy data sources",
   "type": "module",
   "license": "Apache-2.0",
@@ -74,9 +74,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@oaksjs/datasource": "^0.2.6",
-    "@oaksjs/plugin": "^0.1.7",
-    "@oaksjs/shell": "^0.2.5",
+    "@oaksjs/datasource": "^0.2.7",
+    "@oaksjs/plugin": "^0.1.9",
+    "@oaksjs/shell": "^0.2.7",
     "esbuild": "^0.25.4"
   },
   "devDependencies": {

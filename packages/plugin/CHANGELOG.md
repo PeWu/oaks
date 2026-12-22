@@ -1,5 +1,15 @@
 # @oaksjs/plugin
 
+## 0.1.9
+
+### Patch Changes
+
+- Add optional `HubPerson.parentFamilyLinks` for pedigree metadata and `getAllScope` support.
+- Sync `document.documentElement.lang` on init and locale changes.
+- Preserve compact date qualifiers in `formatYear` and `formatLifespan`.
+- Snapshot FIFO notification tail in `onExport` while respecting `AbortSignal`, and add per-subscriber cancellation in `createMediaCache`.
+- Adjust touch toolbar and re-root pill CSS spacing for narrow viewports.
+
 ## 0.1.8
 
 ### Patch Changes

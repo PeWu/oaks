@@ -1,5 +1,15 @@
 # @oaksjs/devtools
 
+## 0.3.4
+
+### Patch Changes
+
+- Add `--artifact` raw manifest validation and `--registry` 3 MiB bundle budget enforcement to `oaks validate`.
+- Rebase relative `bundleUrl` paths when `oaks pack` emits manifests.
+- Settle pending lifecycle promises and reject new operations when closing the mock host, and add `host.waitForSettingsSchema()`.
+- Add native labels and accessible descriptions for generated Dev Shell settings controls, and query-error retry UI in starters.
+- Updated dependencies: `@oaksjs/plugin@0.1.9`, `@oaksjs/shell@0.2.7`, `@oaksjs/datasource@0.2.7`.
+
 ## 0.3.3
 
 ### Patch Changes

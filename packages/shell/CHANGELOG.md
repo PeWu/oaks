@@ -1,5 +1,16 @@
 # @oaksjs/shell
 
+## 0.2.7
+
+### Patch Changes
+
+- Guard `MediaProxy` with generation counters so late reads cannot refill cleared caches.
+- Make `validateAndOpenPersonLink` abort-aware and switch `defaultWindowOpener` to an isolated `noopener,noreferrer` anchor click.
+- Handle late `oaks:dev-ready` via `devCandidate` port tracking.
+- Reserve imported GEDCOM IDs before allocating synthetic IDs, add GEDCOM 7 `SNOTE` support, fix Gramps `Occupation` projection, preserve open periods, and select parent families atomically with pedigree/date-status round-trips.
+- Bound `HybridPersonSearch` results and guard against stale indexing.
+- Updated dependencies: `@oaksjs/plugin@0.1.9`.
+
 ## 0.2.6
 
 ### Patch Changes

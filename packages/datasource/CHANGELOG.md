@@ -1,5 +1,16 @@
 # @oaksjs/datasource
 
+## 0.2.7
+
+### Patch Changes
+
+- Reject failed Gramps reads instead of caching empty branches, canonicalize family handles, preserve event roles, expose `parentFamilyLinks`, and avoid leaking session URLs.
+- Fix WikiTree depth-two frontier expansion and numeric-only parent handling, and prevent displayed spouses from suppressing descendant branches.
+- Add GEDCOM 7 `SNOTE` indexing/scoped inclusion, case-sensitive GEDZIP media indexing, and `GedcomDataSource.getBundledMedia()` (without falling back to remote URLs).
+- Reject empty same-name tree replacements before opening write transactions in `LocalTreeStore` and `MemoryTreeStore`.
+- Opt `GedcomDataSource` into dataset-scoped `getAllScope` caching.
+- Updated dependencies: `@oaksjs/plugin@0.1.9`, `@oaksjs/shell@0.2.7`.
+
 ## 0.2.6
 
 ### Patch Changes
