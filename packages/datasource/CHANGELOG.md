@@ -1,5 +1,12 @@
 # @oaksjs/datasource
 
+## 0.2.8
+
+### Patch Changes
+
+- Index `http(s)` GEDCOM `EXID` URIs in `GedcomDataSource.getPersonWebLinks()` (deduplicated against `WWW`) so `validateAndOpenPersonLink()` permits opening them.
+- Updated dependencies: `@oaksjs/shell@0.2.9`.
+
 ## 0.2.7
 
 ### Patch Changes

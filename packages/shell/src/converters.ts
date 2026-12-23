@@ -28,7 +28,7 @@ import type {
   WikiTreePerson,
 } from '@oaksjs/plugin/types';
 import { parseGedcomDateToSimple } from './date-parser.js';
-import { isGedcom7, unescapeGedcomText } from './gedcom-text.js';
+import { isGedcom7, resolveGedcomExid, unescapeGedcomText } from './gedcom-text.js';
 
 // ---------------------------------------------------------------------------
 // Format Negotiation
@@ -667,6 +667,7 @@ export function gedcomToHub(data: GedcomData): HubData {
       let eventNodes: GedcomRecord[] | undefined;
       let attrBuckets: (GedcomRecord[] | undefined)[] | undefined;
       let wwwNodes: GedcomRecord[] | undefined;
+      let exidNodes: GedcomRecord[] | undefined;
       let objeNodes: GedcomRecord[] | undefined;
       let noteNodes: GedcomRecord[] | undefined;
       let sourNodes: GedcomRecord[] | undefined;
@@ -698,6 +699,10 @@ export function gedcomToHub(data: GedcomData): HubData {
           case 'WWW':
             if (!wwwNodes) wwwNodes = [child];
             else wwwNodes.push(child);
+            break;
+          case 'EXID':
+            if (!exidNodes) exidNodes = [child];
+            else exidNodes.push(child);
             break;
           case 'OBJE':
             if (!objeNodes) objeNodes = [child];
@@ -826,6 +831,26 @@ export function gedcomToHub(data: GedcomData): HubData {
           if (url && /^https?:\/\//i.test(url)) {
             if (!externalLinks) externalLinks = [{ url }];
             else externalLinks.push({ url });
+          }
+        }
+      }
+      if (exidNodes) {
+        const seenUrls = externalLinks
+          ? new Set(externalLinks.map((l) => l.url))
+          : new Set<string>();
+        for (let i = 0; i < exidNodes.length; i++) {
+          const resolved = resolveGedcomExid(exidNodes[i]!, gedcom7);
+          if (!resolved) continue;
+          if (resolved.isHttpUrl) {
+            if (!seenUrls.has(resolved.value)) {
+              seenUrls.add(resolved.value);
+              if (!externalLinks) externalLinks = [{ url: resolved.value }];
+              else externalLinks.push({ url: resolved.value });
+            }
+          } else {
+            const attr: HubAttribute = { type: 'EXID', value: resolved.value };
+            if (!attributes) attributes = [attr];
+            else attributes.push(attr);
           }
         }
       }

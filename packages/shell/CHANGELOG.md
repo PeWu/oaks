@@ -1,5 +1,11 @@
 # @oaksjs/shell
 
+## 0.2.9
+
+### Patch Changes
+
+- Add `resolveGedcomExid()` helper and resolve GEDCOM `EXID` entries in `gedcomToHub()`: `http(s)` `TYPE` URIs map to `externalLinks` (deduplicated against `WWW`), and non-`http(s)`, malformed, or typeless `EXID`s map to `attributes` (`type: 'EXID'`).
+
 ## 0.2.8
 
 ### Patch Changes

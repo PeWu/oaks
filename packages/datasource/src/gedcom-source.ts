@@ -12,6 +12,7 @@ import {
   getGedcomVersion,
   isGedcom7Version,
   parseGedcomDateToSimple,
+  resolveGedcomExid,
   unescapeGedcomText,
   type DataSource,
   type DataSourceQueryOptions,
@@ -315,7 +316,12 @@ export class GedcomDataSource implements DataSource<'gedcom'> {
               break;
             case 'WWW': {
               const u = fullValue(child, this.isGedcom7);
-              if (/^https?:\/\//i.test(u)) webLinks.push(u);
+              if (/^https?:\/\//i.test(u)) pushUnique(webLinks, u);
+              break;
+            }
+            case 'EXID': {
+              const resolved = resolveGedcomExid(child, this.isGedcom7);
+              if (resolved?.isHttpUrl) pushUnique(webLinks, resolved.value);
               break;
             }
             // First-tag-wins for primary NAME, BIRT, and DEAT (matches `findTag` semantics)

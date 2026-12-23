@@ -285,7 +285,7 @@ importers:
         specifier: ^0.1.9
         version: link:../plugin
       '@oaksjs/shell':
-        specifier: ^0.2.7
+        specifier: ^0.2.9
         version: link:../shell
       fflate:
         specifier: ^0.8.2

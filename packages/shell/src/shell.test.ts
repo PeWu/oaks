@@ -329,6 +329,72 @@ describe('Date parser & Hub-and-Spoke converters', () => {
     expect(simple.individuals[0]!.birth?.date?.qualifier).toBe('about');
   });
 
+  it('resolves EXID HTTP(S) URIs to externalLinks and other EXIDs to attributes', () => {
+    const exid = (data: string, type?: string, extra: GedcomData['records'] = []) => ({
+      level: 1,
+      pointer: '',
+      tag: 'EXID',
+      data,
+      tree: [
+        ...(type !== undefined
+          ? [{ level: 2, pointer: '', tag: 'TYPE', data: type, tree: [] }]
+          : []),
+        ...extra,
+      ],
+    });
+
+    const gedcom: GedcomData = {
+      gedcomVersion: '7.0',
+      records: [
+        {
+          level: 0,
+          pointer: '@I1@',
+          tag: 'INDI',
+          data: '',
+          tree: [
+            { level: 1, pointer: '', tag: 'NAME', data: 'Maria /Skłodowska/', tree: [] },
+            {
+              level: 1,
+              pointer: '',
+              tag: 'WWW',
+              data: 'https://www.wikitree.com/wiki/Sklodowska-2',
+              tree: [],
+            },
+            exid('Sklodowska-2', 'https://www.wikitree.com/wiki/'), // deduplicated against WWW
+            exid('Q7186', 'https://www.wikidata.org/wiki/'),
+            exid('Q7186', 'https://www.wikidata.org/wiki/'), // deduplicated against earlier EXID
+            exid('Sklodowska-', 'http://example.org/', [
+              { level: 2, pointer: '', tag: 'CONC', data: '2@@g7', tree: [] },
+            ]),
+            exid('98765', 'urn:example:archive:'),
+            exid('alert(1)', 'javascript:'),
+            exid('123', 'http://[invalid'),
+            exid('@@ABC-123'),
+            exid('4242', 'my database'),
+            exid('   ', 'https://example.org/empty/'),
+          ],
+        },
+      ],
+    };
+
+    const hub = gedcomToHub(gedcom);
+    expect(hub.people[0]!.externalLinks).toEqual([
+      { url: 'https://www.wikitree.com/wiki/Sklodowska-2' },
+      { url: 'https://www.wikidata.org/wiki/Q7186' },
+      { url: 'http://example.org/Sklodowska-2@@g7' },
+    ]);
+    expect(hub.people[0]!.attributes).toEqual([
+      { type: 'EXID', value: 'urn:example:archive:98765' },
+      { type: 'EXID', value: 'javascript:alert(1)' },
+      { type: 'EXID', value: 'http://[invalid123' },
+      { type: 'EXID', value: '@ABC-123' },
+      { type: 'EXID', value: '4242' },
+    ]);
+
+    const simple = hubToSimple(hub);
+    expect(simple.individuals[0]!.externalLinks).toEqual(hub.people[0]!.externalLinks);
+  });
+
   it('converts WikiTree profiles -> Hub -> Simple synthesizing first-class families', () => {
     const wt: WikiTreeData = {
       people: [

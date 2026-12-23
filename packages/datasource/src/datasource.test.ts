@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto';
 import { zipSync, strToU8 } from 'fflate';
 import { describe, expect, it, vi } from 'vitest';
 import type { WikiTreePerson } from '@oaksjs/plugin/types';
-import { convertSubgraph, type DataSource } from '@oaksjs/shell';
+import { convertSubgraph, validateAndOpenPersonLink, type DataSource } from '@oaksjs/shell';
 import { GedcomDataSource, parseGedcomRecords } from './gedcom-source.js';
 import { loadGedcomFromUrl, normalizeGedcomUrl } from './gedcom-url-source.js';
 import { LocalTreeStore, MemoryTreeStore } from './indexeddb-store.js';
@@ -852,6 +852,52 @@ describe('Streaming GEDCOM AST parser (parseGedcomRecords)', () => {
     expect(hub.people[0]!.notes?.[0]).toMatchObject({
       text: 'Reach me at jan@example.com\n@social',
     });
+    ds.dispose();
+  });
+
+  it('indexes HTTP(S) EXID URIs for getPersonWebLinks and validateAndOpenPersonLink', async () => {
+    const ged = [
+      '0 HEAD',
+      '1 GEDC',
+      '2 VERS 7.0',
+      '0 @I1@ INDI',
+      '1 NAME Maria /Skłodowska/',
+      '1 EXID Sklodowska-2',
+      '2 TYPE https://www.wikitree.com/wiki/',
+      '1 WWW https://www.wikitree.com/wiki/Sklodowska-2',
+      '1 EXID Q7186',
+      '2 TYPE https://www.wikidata.org/wiki/',
+      '1 EXID 98765',
+      '2 TYPE urn:example:archive:',
+      '1 EXID alert(1)',
+      '2 TYPE javascript:',
+      '1 EXID ABC-123',
+      '0 TRLR',
+    ].join('\n');
+
+    const ds = new GedcomDataSource({ id: 'exid', label: 'EXID', gedcomText: ged });
+    expect(ds.getPersonWebLinks('I1')).toEqual([
+      'https://www.wikitree.com/wiki/Sklodowska-2',
+      'https://www.wikidata.org/wiki/Q7186',
+    ]);
+
+    const opened: string[] = [];
+    const opener = (url: string) => {
+      opened.push(url);
+      return true;
+    };
+    expect(
+      await validateAndOpenPersonLink(ds, 'I1', 'https://www.wikidata.org/wiki/Q7186', opener),
+    ).toEqual({ opened: true, normalizedUrl: 'https://www.wikidata.org/wiki/Q7186' });
+    expect(await validateAndOpenPersonLink(ds, 'I1', 'urn:example:archive:98765', opener)).toEqual({
+      opened: false,
+      reason: 'rejected',
+    });
+    expect(await validateAndOpenPersonLink(ds, 'I1', 'javascript:alert(1)', opener)).toEqual({
+      opened: false,
+      reason: 'rejected',
+    });
+    expect(opened).toEqual(['https://www.wikidata.org/wiki/Q7186']);
     ds.dispose();
   });
 

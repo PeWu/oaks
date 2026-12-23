@@ -66,3 +66,52 @@ export function unescapeGedcomText(text: string, gedcom7 = false): string {
   }
   return text.indexOf('@@') === -1 ? text : text.replace(/@@/g, '@');
 }
+
+const URI_SCHEME_RE = /^[a-z][a-z\d+.-]*:/i;
+const HTTP_PREFIX_RE = /^https?:\/\//i;
+
+function trimmedRecordValue(entry: GedcomRecord | undefined, gedcom7: boolean): string {
+  if (!entry) return '';
+  const tree = entry.tree;
+  if (!tree || tree.length === 0) {
+    return unescapeGedcomText(entry.data ?? '', gedcom7).trim();
+  }
+  let text = unescapeGedcomText(entry.data ?? '', gedcom7);
+  for (let i = 0; i < tree.length; i++) {
+    const child = tree[i]!;
+    if (child.tag === 'CONC') text += unescapeGedcomText(child.data ?? '', gedcom7);
+    else if (child.tag === 'CONT') text += `\n${unescapeGedcomText(child.data ?? '', gedcom7)}`;
+  }
+  return text.trim();
+}
+
+/** Resolved representation of a GEDCOM `EXID` structure. */
+export interface ResolvedExid {
+  /** Full URI when `TYPE` has a URI scheme (`type + id`), otherwise the bare identifier. */
+  value: string;
+  /** `true` when `value` parses as an `http:` or `https:` URL (eligible for `externalLinks`). */
+  isHttpUrl: boolean;
+}
+
+/**
+ * Resolves a GEDCOM `EXID` entry into its display value and whether it is a valid
+ * `http:` / `https:` URL. GEDCOM 7 recommends choosing the `TYPE` URI so appending
+ * the identifier yields the record URI (e.g. `https://www.wikitree.com/wiki/` +
+ * `Sklodowska-2`). Returns `null` when the identifier is empty.
+ */
+export function resolveGedcomExid(entry: GedcomRecord, gedcom7 = false): ResolvedExid | null {
+  const id = trimmedRecordValue(entry, gedcom7);
+  if (!id) return null;
+  const type = trimmedRecordValue(findTag(entry.tree, 'TYPE'), gedcom7);
+  const value = type && URI_SCHEME_RE.test(type) ? type + id : id;
+  let isHttpUrl = false;
+  if (HTTP_PREFIX_RE.test(value)) {
+    try {
+      const parsed = new URL(value);
+      isHttpUrl = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      isHttpUrl = false;
+    }
+  }
+  return { value, isHttpUrl };
+}
