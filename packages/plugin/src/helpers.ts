@@ -889,6 +889,9 @@ const OAKS_LIGHT_TOKENS: Readonly<Record<string, string>> = {
   '--oaks-accent': '#2563eb',
   '--oaks-accent-soft': 'rgba(37, 99, 235, 0.14)',
   '--oaks-accent-text': '#1d4ed8',
+  '--oaks-selection': '#0f172a',
+  '--oaks-selection-soft': 'rgba(15, 23, 42, 0.14)',
+  '--oaks-selection-shadow': 'drop-shadow(0 0 4px rgba(15, 23, 42, 0.48))',
   '--oaks-shadow': '0 2px 12px rgba(15, 23, 42, 0.1)',
   '--oaks-warn-bg': '#fffbeb',
   '--oaks-warn-border': '#f59e0b',
@@ -916,6 +919,9 @@ const OAKS_DARK_TOKENS: Readonly<Record<string, string>> = {
   '--oaks-accent': '#60a5fa',
   '--oaks-accent-soft': 'rgba(96, 165, 250, 0.2)',
   '--oaks-accent-text': '#93c5fd',
+  '--oaks-selection': '#f8fafc',
+  '--oaks-selection-soft': 'rgba(248, 250, 252, 0.22)',
+  '--oaks-selection-shadow': 'drop-shadow(0 0 5px rgba(248, 250, 252, 0.55))',
   '--oaks-shadow': '0 2px 14px rgba(0, 0, 0, 0.45)',
   '--oaks-warn-bg': '#292014',
   '--oaks-warn-border': '#d97706',
@@ -1223,6 +1229,9 @@ export const OAKS_THEME_CSS = `:root {
   --oaks-accent: #2563eb;
   --oaks-accent-soft: rgba(37, 99, 235, 0.14);
   --oaks-accent-text: #1d4ed8;
+  --oaks-selection: #0f172a;
+  --oaks-selection-soft: rgba(15, 23, 42, 0.14);
+  --oaks-selection-shadow: drop-shadow(0 0 4px rgba(15, 23, 42, 0.48));
   --oaks-shadow: 0 2px 12px rgba(15, 23, 42, 0.1);
   --oaks-warn-bg: #fffbeb;
   --oaks-warn-border: #f59e0b;
@@ -1250,6 +1259,9 @@ export const OAKS_THEME_CSS = `:root {
   --oaks-accent: #60a5fa;
   --oaks-accent-soft: rgba(96, 165, 250, 0.2);
   --oaks-accent-text: #93c5fd;
+  --oaks-selection: #f8fafc;
+  --oaks-selection-soft: rgba(248, 250, 252, 0.22);
+  --oaks-selection-shadow: drop-shadow(0 0 5px rgba(248, 250, 252, 0.55));
   --oaks-shadow: 0 2px 14px rgba(0, 0, 0, 0.45);
   --oaks-warn-bg: #292014;
   --oaks-warn-border: #d97706;
@@ -1260,6 +1272,9 @@ export const OAKS_THEME_CSS = `:root {
   --oaks-info-bg: #172554;
   --oaks-info-border: #1d4ed8;
   --oaks-info-text: #bfdbfe;
+}
+:focus:not(:focus-visible) {
+  outline: none;
 }
 .oaks-toolbar {
   position: absolute;

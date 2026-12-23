@@ -1,5 +1,12 @@
 # @oaksjs/plugin
 
+## 0.1.10
+
+### Patch Changes
+
+- Add neutral `--oaks-selection`, `--oaks-selection-soft`, and `--oaks-selection-shadow` theme tokens for chart selection highlights while keeping `--oaks-accent` blue for UI controls and links.
+- Suppress default mouse-click focus outlines with `:focus:not(:focus-visible) { outline: none; }` in `OAKS_THEME_CSS`.
+
 ## 0.1.9
 
 ### Patch Changes
