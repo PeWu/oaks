@@ -304,7 +304,7 @@ importers:
   packages/devtools:
     dependencies:
       '@oaksjs/datasource':
-        specifier: ^0.2.7
+        specifier: ^0.2.9
         version: link:../datasource
       '@oaksjs/plugin':
         specifier: ^0.1.9

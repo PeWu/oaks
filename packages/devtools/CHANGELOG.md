@@ -1,5 +1,12 @@
 # @oaksjs/devtools
 
+## 0.3.5
+
+### Patch Changes
+
+- Rebuild the bundled Dev Shell UI (`dist/ui/app.js`) with `@oaksjs/datasource@0.2.9` to include the `LINE_RE` backtracking fix.
+- Updated dependencies: `@oaksjs/datasource@0.2.9`.
+
 ## 0.3.4
 
 ### Patch Changes

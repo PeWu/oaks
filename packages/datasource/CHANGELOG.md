@@ -1,5 +1,11 @@
 # @oaksjs/datasource
 
+## 0.2.9
+
+### Patch Changes
+
+- Eliminate catastrophic regex backtracking in `LINE_RE` inside `parseGedcomRecords()` when scanning long malformed/non-standard GEDCOM lines (preserving leading-zero level fallback matching).
+
 ## 0.2.8
 
 ### Patch Changes
