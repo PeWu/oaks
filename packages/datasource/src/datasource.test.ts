@@ -796,6 +796,39 @@ describe('Streaming GEDCOM AST parser (parseGedcomRecords)', () => {
     expect(() => parseGedcomRecords('1 NAME Missing Level Zero')).toThrow(/Invalid GEDCOM/);
   });
 
+  it('rejects or skips long non-GEDCOM lines without catastrophic regex backtracking', () => {
+    const start = performance.now();
+    const badLines = [
+      '1'.repeat(20_000),
+      '0'.repeat(20_000),
+      'a' + ' '.repeat(20_000),
+      '1 @' + 'a'.repeat(20_000),
+    ];
+    for (const badFirst of badLines) {
+      expect(() => parseGedcomRecords(badFirst)).toThrow(/^Invalid GEDCOM/);
+    }
+    for (const badLine of badLines) {
+      expect(parseGedcomRecords(`0 HEAD\n${badLine}\n`)).toEqual([
+        { level: 0, pointer: '', tag: 'HEAD', data: '', tree: [] },
+      ]);
+    }
+    expect(performance.now() - start).toBeLessThan(1000);
+
+    // Preserve fallback matching for leading-zero levels.
+    expect(() => parseGedcomRecords('0001 NAME John /Doe/')).toThrow(/^Invalid GEDCOM/);
+    expect(() => parseGedcomRecords('000 HEAD')).toThrow(/^Invalid GEDCOM/);
+    expect(parseGedcomRecords('0 @I1@ INDI\n0001 NAME Jane /Doe/\n000 TRLR\n')).toEqual([
+      {
+        level: 0,
+        pointer: '@I1@',
+        tag: 'INDI',
+        data: '',
+        tree: [{ level: 1, pointer: '', tag: 'NAME', data: 'Jane /Doe/', tree: [] }],
+      },
+      { level: 0, pointer: '', tag: 'TRLR', data: '', tree: [] },
+    ]);
+  });
+
   it('keeps first-tag-wins semantics and HUSB-before-WIFE partner ordering in GedcomDataSource', () => {
     const ged = [
       '0 HEAD',

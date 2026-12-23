@@ -3,7 +3,7 @@ import type { GedcomRecord } from '@oaksjs/plugin/types';
 // Every non-empty GEDCOM file must start with a level-0 record (e.g. `0 HEAD`).
 const FIRST_LINE_RE = /^\s*0 (?:@[^@]+@ )?[A-Za-z_][A-Za-z0-9_]*(?:\s|$)/;
 // Fallback regex matching `parse-gedcom` for unusual/non-standard lines.
-const LINE_RE = /\s*(0|[1-9]+[0-9]*) (@[^@]+@ |)([A-Za-z0-9_]+)( [^\n\r]*|)/;
+const LINE_RE = /(?<![0-9])0*([1-9][0-9]*|0) (@[^@]+@ |)([A-Za-z0-9_]+)( [^\n\r]*|)/;
 
 /**
  * Matches non-ASCII ECMAScript `\s` whitespace code points (CR/LF are already
