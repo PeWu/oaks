@@ -1,5 +1,12 @@
 # @oaksjs/shell
 
+## 0.2.8
+
+### Patch Changes
+
+- Add neutral `--oaks-selection`, `--oaks-selection-soft`, and `--oaks-selection-shadow` tokens and `:focus:not(:focus-visible) { outline: none; }` to the iframe base stylesheet.
+- Updated dependencies: `@oaksjs/plugin@0.1.10`.
+
 ## 0.2.7
 
 ### Patch Changes

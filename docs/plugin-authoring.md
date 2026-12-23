@@ -426,7 +426,7 @@ Follow these conventions so your plugin feels native alongside other OAKS visual
    - Always mount into `<div id="app"></div>` — never clear or replace `document.body`.
    - Always handle `init.theme` and `onThemeChange` by calling `applyOaksTheme(theme)` from `@oaksjs/plugin/helpers` (or setting `document.documentElement.dataset.theme` and `document.documentElement.style.colorScheme` and consuming the `--oaks-*` CSS custom properties).
    - Never hardcode light-only backgrounds or text colors — dark mode panes and native scrollbars must match the host shell.
-   - Use `--oaks-accent` (blue) for the **selected person** highlight across all plugins; use neutral contrast or a subtle badge if distinguishing the **root person**.
+   - Use `--oaks-selection` (neutral `#0f172a` / `#f8fafc`) and `--oaks-selection-shadow` for the **selected person** highlight on charts, keeping `--oaks-accent` (blue) for interactive controls, links, and focus outlines; use neutral contrast or a subtle badge if distinguishing the **root person**.
    - Keep `print-html` / SVG / PNG exports legible on light paper.
 3. **Settings Schema Ergonomics & Copy**
    - Put the **2–4 most impactful controls first** in `settingsSchema`; host shells promote the first few non-string fields into a quick bar above the canvas.

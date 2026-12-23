@@ -338,7 +338,7 @@ importers:
   packages/shell:
     dependencies:
       '@oaksjs/plugin':
-        specifier: ^0.1.9
+        specifier: ^0.1.10
         version: link:../plugin
     devDependencies:
       typescript:
