@@ -131,7 +131,7 @@ export class PaneSession {
   private queryCache: QueryCache;
   private readonly windowOpener?: WindowOpener;
   private readonly allowLocalHttpNetworkAccess: boolean;
-  private readonly hostCapabilities?: HostCapabilities;
+  private readonly hostCapabilities: HostCapabilities;
   private readonly maxConcurrentRequests: number;
   private readonly callbacks: PaneSessionCallbacks;
 
@@ -170,7 +170,7 @@ export class PaneSession {
     this.queryCache = options.queryCache ?? new QueryCache();
     this.windowOpener = options.windowOpener;
     this.allowLocalHttpNetworkAccess = Boolean(options.allowLocalHttpNetworkAccess);
-    this.hostCapabilities = options.hostCapabilities;
+    this.hostCapabilities = mergeHostCapabilities(options.hostCapabilities);
     this.maxConcurrentRequests = Math.max(1, options.maxConcurrentRequests ?? 64);
     this.callbacks = options.callbacks ?? {};
   }
@@ -562,7 +562,7 @@ export class PaneSession {
           settings: { ...this.settings },
           pluginState: this.pluginState,
           sourceInfo: this.dataSource.getSourceInfo(),
-          ...(this.hostCapabilities ? { hostCapabilities: this.hostCapabilities } : {}),
+          hostCapabilities: this.hostCapabilities,
         };
         this.post({ kind: 'notification', method: 'init', params: init });
       };
@@ -1286,6 +1286,39 @@ function validatePluginRequestParams(req: PluginToShellRequest): string | null {
     default:
       return null;
   }
+}
+
+const DEFAULT_HOST_CAPABILITIES: HostCapabilities = {
+  notifications: ['hostShortcut'],
+  features: ['rpc.unsupportedMethod'],
+};
+
+function mergeHostCapabilities(custom?: HostCapabilities): HostCapabilities {
+  if (!custom) {
+    return {
+      notifications: [...(DEFAULT_HOST_CAPABILITIES.notifications ?? [])],
+      features: [...(DEFAULT_HOST_CAPABILITIES.features ?? [])],
+    };
+  }
+  const mergeList = (a?: string[], b?: string[]): string[] | undefined => {
+    const merged = Array.from(new Set([...(a ?? []), ...(b ?? [])]));
+    return merged.length > 0 ? merged : undefined;
+  };
+  const rpcs = mergeList(DEFAULT_HOST_CAPABILITIES.rpcs, custom.rpcs);
+  const notifications = mergeList(DEFAULT_HOST_CAPABILITIES.notifications, custom.notifications);
+  const settingsFieldTypes = mergeList(
+    DEFAULT_HOST_CAPABILITIES.settingsFieldTypes,
+    custom.settingsFieldTypes,
+  );
+  const exportFormats = mergeList(DEFAULT_HOST_CAPABILITIES.exportFormats, custom.exportFormats);
+  const features = mergeList(DEFAULT_HOST_CAPABILITIES.features, custom.features);
+  return {
+    ...(rpcs ? { rpcs } : {}),
+    ...(notifications ? { notifications } : {}),
+    ...(settingsFieldTypes ? { settingsFieldTypes } : {}),
+    ...(exportFormats ? { exportFormats } : {}),
+    ...(features ? { features } : {}),
+  };
 }
 
 function isValidSettingsSchema(value: unknown): value is SettingsSchema {

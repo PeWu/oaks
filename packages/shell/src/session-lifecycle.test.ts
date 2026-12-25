@@ -125,6 +125,18 @@ it.each(['load', 'retry', 'dev-first'])('initializes one dev port (%s wins)', as
     }
   }
   expect(active.postMessage).toHaveBeenCalledOnce();
+  expect(active.postMessage).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: 'notification',
+      method: 'init',
+      params: expect.objectContaining({
+        hostCapabilities: {
+          notifications: ['hostShortcut'],
+          features: ['rpc.unsupportedMethod'],
+        },
+      }),
+    }),
+  );
   active.send(readyMessage);
   await ready;
   pane.destroy();
@@ -235,7 +247,11 @@ it('hardens inbound frames, forwards hostCapabilities, caps concurrency, and doe
       kind: 'notification',
       method: 'init',
       params: expect.objectContaining({
-        hostCapabilities: { rpcs: ['searchPeople'], features: ['test'] },
+        hostCapabilities: {
+          rpcs: ['searchPeople'],
+          notifications: ['hostShortcut'],
+          features: ['rpc.unsupportedMethod', 'test'],
+        },
       }),
     }),
   );

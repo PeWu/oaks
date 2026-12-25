@@ -197,11 +197,14 @@ createPlugin<'simple'>({
 
 ### 2.2 Full `createPlugin` Callback Reference
 
-`createPlugin(callbacks, options?)` returns an `OaksPluginHandle` (`{ destroy(): void }`). For automated unit tests outside an iframe, pass a synthetic `MessageChannel` port via `createPlugin(callbacks, { port: channel.port2 })`.
+`createPlugin(callbacks, options?)` returns an `OaksPluginHandle` (`{ destroy(): void }`). Optional `options`:
+- `port?: MessagePort` — synthetic `MessageChannel` port for automated unit tests outside an iframe.
+- `syncDocumentLanguage?: boolean` — keep `document.documentElement.lang` synced with `locale` (default `true`).
+- `forwardHostShortcuts?: boolean` — forward unhandled default host shortcuts (`Escape`, `/`, `Cmd/Ctrl+K`, `Alt+1-3`) via `hostShortcut` (default `true`; set `false` if your plugin handles those keys itself).
 
 | Callback | Required | When Called |
 | :--- | :---: | :--- |
-| `onInit(init, ctx)` | Yes | Once on boot. Must return `{ settingsSchema, supportedExports }` (sync or async). |
+| `onInit(init, ctx)` | Yes | Once on boot. Must return `{ settingsSchema, supportedExports }` (plus optional `pluginCapabilities` for runtime extensions) (sync or async). Check `init.hostCapabilities` before using post-v1.0 host features; when absent, assume baseline v1.0. |
 | `onRootPersonChange(personId, ctx)` | Recommended | When the user navigates to a new root person (via search, clicking a link, or URL change). |
 | `onSelectedPersonChange(personId, ctx)` | No | When selection changes without re-rooting. |
 | `onSettingsChange(settings, ctx)` | If using settings | When the user edits a field declared in `settingsSchema`. |
@@ -230,7 +233,7 @@ createPlugin<'simple'>({
   - `await ctx.getMedia({ mediaId, maxWidth?, maxHeight? }, options?)` — fetches raw `{ mimeType, data: ArrayBuffer }` through the shell.
   - `await ctx.getMediaObjectUrl(mediaId, { maxWidth?, maxHeight?, signal? })` — convenience wrapper returning a `blob:` URL allowed by the Content Security Policy (CSP) (auto-revoked on destroy).
   - `ctx.revokeMediaObjectUrl(url)` — revoke a media `blob:` URL early.
-  - `await ctx.openPersonLink(personId, url)` — asks the shell to verify and open an external URL associated with `personId`.
+  - `await ctx.openPersonLink(personId, url, options?)` — asks the shell to verify and open an external URL associated with `personId` (accepts optional `{ signal?: AbortSignal }`).
 - **Errors:**
   - `ctx.reportFatalError(message, stack?)` — notifies the shell of an unrecoverable error.
 

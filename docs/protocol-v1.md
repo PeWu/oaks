@@ -150,7 +150,7 @@ type NotificationMessage = { kind: 'notification'; method: string; params?: unkn
 
 | `method` | `params` | Description |
 | :--- | :--- | :--- |
-| `booted` | `{ pluginCapabilities?: PluginRuntimeCapabilities }` (optional) | Signals plugin SDK attached `MessagePort` and is ready for `init` |
+| `booted` | `{}` (optional) | Signals plugin SDK attached `MessagePort` and is ready for `init` |
 | `ready` | `ReadyPayload` | Signals initial render/setup done; declares `settingsSchema`, `supportedExports`, and optional `pluginCapabilities` |
 | `selectPerson` | `{ personId: string \| null }` | User selected a person in the visualization |
 | `requestRootPerson` | `{ personId: string }` | User requested re-rooting the visualization on `personId` (host responds with `setRootPerson` if accepted) |
@@ -532,8 +532,8 @@ At boot, `negotiateFormat(sourceNativeFormat, manifest.supportedFormats)` picks 
 OAKS v1 keeps `protocolVersion: "1"` for all backwards-compatible additive extensions so newer plugins and older hosts (and vice versa) can interoperate safely:
 
 1. **Runtime capability negotiation:**
-   - Shells MAY advertise optional capabilities in `InitPayload.hostCapabilities`. When omitted (e.g. baseline v1.0 hosts), plugins MUST assume only the baseline v1.0 contract and fall back accordingly (e.g. avoiding unadvertised `SettingsField` types, `ExportFormat`s, or RPC methods).
-   - Plugins MAY advertise optional capabilities in `booted` or `ReadyPayload.pluginCapabilities`. When omitted, shells MUST NOT invoke new shell → plugin RPC requests beyond `export`.
+   - Shells MAY advertise optional capabilities in `InitPayload.hostCapabilities` (`@oaksjs/shell` `PaneSession` emits `{ notifications: ['hostShortcut'], features: ['rpc.unsupportedMethod'] }` by default and merges any `hostCapabilities` passed to `PaneSessionOptions`). When omitted (e.g. baseline v1.0 hosts), plugins MUST assume only the baseline v1.0 contract and fall back accordingly (e.g. avoiding unadvertised `SettingsField` types, `ExportFormat`s, or RPC methods).
+   - Plugins MAY advertise optional capabilities in `ReadyPayload.pluginCapabilities`. When omitted, shells MUST NOT invoke new shell → plugin RPC requests beyond `export`.
 2. **Unknown messages:**
    - Unknown one-way **notifications** in either direction MUST be silently ignored.
    - Unknown **RPC requests** in either direction MUST be answered with `{ ok: false, error: { code: "UNSUPPORTED_METHOD", message } }`. (Note: baseline v1.0 shells returned `INVALID_PARAMS` and baseline v1.0 plugins dropped unknown shell → plugin RPCs, so senders should check advertised capabilities first.)

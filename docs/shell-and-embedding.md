@@ -58,6 +58,8 @@ const manifest = await loader.fetchManifest(manifestUrl);
 const verified = await loader.loadVerifiedBundle(manifest, manifestUrl);
 ```
 
+> **Forward-compatible runtime validation:** `PluginBundleLoader` defaults to `strictManifest: false` so future manifests with extra optional metadata properties, `capabilities.queries` entries, or additional `supportedFormats` entries (while at least one recognized format remains) continue loading without breaking older hosts. All security-critical fields (`protocolVersion`, `bundleUrl`, `sha256`, `networkAccess`) remain strictly validated. If you call standalone `validatePluginManifest(raw)` directly, it defaults to `strict: true` (for authoring tools and registry CI); pass `{ strict: false }` in runtime hosts.
+
 ### 2.3 User Security Approval Gate (Production Shells)
 If your shell allows loading uncurated/third-party manifests or plugins declaring non-empty `manifest.networkAccess`, **never execute the plugin before displaying an explicit confirmation dialog** showing:
 - Plugin `title`, `author`, and `bundleUrl`
@@ -252,11 +254,16 @@ const session = new PaneSession({
   mediaProxy: new MediaProxy(), // safe to share across panes when dataSource.id is unique per tree
   queryCache: new QueryCache(), // one per DataSource
   bootTimeoutMs: 10_000,
+  // Optional: merged with PaneSession's baseline defaults ({ notifications: ['hostShortcut'], features: ['rpc.unsupportedMethod'] })
+  // hostCapabilities: { features: ['my-host-feature'] },
+  // Optional: caps concurrent in-flight plugin RPC requests (default 64; excess rejected with RATE_LIMITED)
+  // maxConcurrentRequests: 64,
   callbacks: {
     onStateChange: (state, err) => console.log('Pane state:', state, err),
     onReady: (ready, activeFormat) => {
       // Build dynamic settings UI from ready.settingsSchema
       // Enable export buttons for ready.supportedExports
+      // Inspect optional ready.pluginCapabilities before calling non-v1.0 shell->plugin RPCs
       console.log('Ready in format:', activeFormat, ready);
     },
     onSelectPerson: (personId) => {

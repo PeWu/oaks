@@ -588,7 +588,7 @@ export interface HostCapabilities {
   features?: string[];
 }
 
-/** Optional runtime capabilities advertised by a plugin in `booted` or `ReadyPayload`. */
+/** Optional runtime capabilities advertised by a plugin in `ReadyPayload`. */
 export interface PluginRuntimeCapabilities {
   /** Additional shell → plugin RPC methods implemented beyond `export`. */
   rpcs?: string[];
@@ -694,11 +694,7 @@ export type ShellToPluginNotification =
 
 /** Union of all one-way notification envelopes sent from plugin → shell. */
 export type PluginToShellNotification =
-  | {
-      kind: 'notification';
-      method: 'booted';
-      params?: { pluginCapabilities?: PluginRuntimeCapabilities } | Record<string, never>;
-    }
+  | { kind: 'notification'; method: 'booted'; params?: Record<string, never> }
   | { kind: 'notification'; method: 'ready'; params: ReadyPayload }
   | { kind: 'notification'; method: 'selectPerson'; params: { personId: string | null } }
   | { kind: 'notification'; method: 'requestRootPerson'; params: { personId: string } }
