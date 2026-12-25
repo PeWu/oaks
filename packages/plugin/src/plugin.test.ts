@@ -66,6 +66,50 @@ describe('manifest validation', () => {
     expect(validatePluginManifest({ ...validManifest, extra: true }).valid).toBe(false);
   });
 
+  it('rejects unsafe bundleUrl schemes', () => {
+    for (const bad of ['javascript:alert(1)', 'data:text/javascript,alert(1)', '//evil.com/a.js']) {
+      expect(validatePluginManifest({ ...validManifest, bundleUrl: bad }).valid).toBe(false);
+    }
+    for (const ok of [
+      'https://cdn.example.com/p.js',
+      'http://localhost:8080/p.js',
+      './dist/p.js',
+    ]) {
+      expect(validatePluginManifest({ ...validManifest, bundleUrl: ok }).valid).toBe(true);
+    }
+  });
+
+  it('supports lenient runtime validation (strict: false) for forward compatibility', () => {
+    const extended = {
+      ...validManifest,
+      futureField: { enabled: true },
+      supportedFormats: ['gedcomx', 'simple'],
+      capabilities: {
+        queries: ['getAncestors', 'searchPeople'],
+        futureCap: true,
+      },
+      locales: { pl: { title: 'Test', futureLocaleField: 'x' } },
+      screenshots: [{ url: './shot.png', futureShotField: 1 }],
+      changelog: [{ version: '1.0.0', changes: ['init'], futureLogField: true }],
+    };
+    expect(validatePluginManifest(extended).valid).toBe(false);
+    expect(validatePluginManifest(extended, { strict: false }).valid).toBe(true);
+
+    // Must still contain at least one recognized format
+    expect(
+      validatePluginManifest({ ...validManifest, supportedFormats: ['gedcomx'] }, { strict: false })
+        .valid,
+    ).toBe(false);
+
+    // Security-critical fields stay strictly validated
+    expect(
+      validatePluginManifest({ ...validManifest, protocolVersion: '2' }, { strict: false }).valid,
+    ).toBe(false);
+    expect(
+      validatePluginManifest({ ...validManifest, sha256: 'bad' }, { strict: false }).valid,
+    ).toBe(false);
+  });
+
   it('accepts optional README metadata (version, releaseDate, license, readme, preview variants, screenshots, changelog)', () => {
     const res = validatePluginManifest({
       ...validManifest,

@@ -71,7 +71,11 @@ export interface OaksPluginContext<F extends DataFormat = DataFormat> {
     options?: { maxWidth?: number; maxHeight?: number; signal?: AbortSignal },
   ): Promise<string>;
   revokeMediaObjectUrl(url: string): void;
-  openPersonLink(personId: string, url: string): Promise<OpenPersonLinkResult>;
+  openPersonLink(
+    personId: string,
+    url: string,
+    options?: QueryCallOptions,
+  ): Promise<OpenPersonLinkResult>;
   selectPerson(personId: string | null): void;
   setRootPerson(personId: string): void;
   setPluginState(state: PluginState): void;
@@ -137,7 +141,12 @@ export function getTrackedMediaBlob(url: string): Blob | undefined {
  */
 export function createPlugin<F extends DataFormat = DataFormat>(
   callbacks: OaksPluginCallbacks<F>,
-  options?: { port?: MessagePort; syncDocumentLanguage?: boolean },
+  options?: {
+    port?: MessagePort;
+    syncDocumentLanguage?: boolean;
+    /** Forward default host keyboard shortcuts (`Escape`, `/`, `Cmd/Ctrl+K`, `Alt+1-3`). Defaults to `true`. */
+    forwardHostShortcuts?: boolean;
+  },
 ): OaksPluginHandle {
   let port: MessagePort | null = null;
   const syncLanguage = (locale: string) => {
@@ -249,7 +258,8 @@ export function createPlugin<F extends DataFormat = DataFormat>(
         }
       }
     },
-    openPersonLink: (personId, url) => sendRequest('openPersonLink', { personId, url }),
+    openPersonLink: (personId, url, opts) =>
+      sendRequest('openPersonLink', { personId, url }, opts?.signal),
     selectPerson: (personId) =>
       notify({ kind: 'notification', method: 'selectPerson', params: { personId } }),
     setRootPerson: (personId) =>
@@ -263,6 +273,7 @@ export function createPlugin<F extends DataFormat = DataFormat>(
   });
 
   let ctx: OaksPluginContext<F> | null = null;
+  let initStarted = false;
   let initCompleted = false;
   const queuedNotifications: ShellToPluginNotification[] = [];
   let notificationChain: Promise<void> = Promise.resolve();
@@ -340,8 +351,39 @@ export function createPlugin<F extends DataFormat = DataFormat>(
       return;
     }
 
-    if (msg.kind === 'request' && msg.method === 'export') {
-      if (!ctx || !callbacks.onExport) {
+    if (msg.kind === 'request') {
+      if (msg.method !== 'export') {
+        const rawReq = msg as { requestId?: unknown; method?: unknown };
+        if (typeof rawReq.requestId === 'string') {
+          post({
+            kind: 'response',
+            requestId: rawReq.requestId,
+            payload: {
+              ok: false,
+              error: {
+                code: 'UNSUPPORTED_METHOD',
+                message: `Unknown RPC method: ${String(rawReq.method)}`,
+              },
+            },
+          });
+        }
+        return;
+      }
+      if (!initCompleted || !ctx) {
+        post({
+          kind: 'response',
+          requestId: msg.requestId,
+          payload: {
+            ok: false,
+            error: {
+              code: 'INTERNAL_ERROR',
+              message: 'Plugin is not initialized yet',
+            },
+          },
+        });
+        return;
+      }
+      if (!callbacks.onExport) {
         post({
           kind: 'response',
           requestId: msg.requestId,
@@ -446,14 +488,16 @@ export function createPlugin<F extends DataFormat = DataFormat>(
       }
 
       if (msg.method === 'init') {
+        if (initStarted) return;
+        initStarted = true;
         try {
           syncLanguage(msg.params.locale);
           currentInit = msg.params;
           ctx = makeContext(msg.params);
           const ready = await callbacks.onInit(msg.params, ctx);
           if (destroyed) return;
-          notify({ kind: 'notification', method: 'ready', params: ready });
           initCompleted = true;
+          notify({ kind: 'notification', method: 'ready', params: ready });
           const queued = queuedNotifications.splice(0);
           for (const queuedMsg of queued) {
             enqueueStateNotification(queuedMsg);
@@ -527,7 +571,11 @@ export function createPlugin<F extends DataFormat = DataFormat>(
     }
   }
 
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  if (
+    options?.forwardHostShortcuts !== false &&
+    typeof window !== 'undefined' &&
+    typeof window.addEventListener === 'function'
+  ) {
     windowKeydownListener = (e: KeyboardEvent) => {
       if (destroyed || !port || e.defaultPrevented) return;
       const target = e.target as HTMLElement | null;

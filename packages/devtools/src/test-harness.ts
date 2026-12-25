@@ -349,6 +349,22 @@ export function createMockPluginHost<F extends DataFormat = 'simple'>(
               ? await options.onOpenPersonLink(msg.params)
               : { opened: true };
             break;
+          default: {
+            const rawReq = msg as { requestId: string; method?: unknown };
+            activeAborts.delete(rawReq.requestId);
+            post({
+              kind: 'response',
+              requestId: rawReq.requestId,
+              payload: {
+                ok: false,
+                error: {
+                  code: 'UNSUPPORTED_METHOD',
+                  message: `Unknown RPC method: ${String(rawReq.method)}`,
+                },
+              },
+            });
+            return;
+          }
         }
         activeAborts.delete(msg.requestId);
         if (ctrl.signal.aborted || closed) return;

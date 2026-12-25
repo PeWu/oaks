@@ -161,7 +161,13 @@ export function buildSrcdocHtml(options: BuildSrcdocOptions): string {
     if (booted) return;
     if (ev.source !== window.parent) return;
     var data = ev.data;
-    if (!data || data.type !== 'oaks:bootstrap' || data.bootstrapToken !== TOKEN) return;
+    if (
+      !data ||
+      data.type !== 'oaks:bootstrap' ||
+      data.protocolVersion !== '1' ||
+      data.bootstrapToken !== TOKEN
+    )
+      return;
     if (!ev.ports || !ev.ports[0] || typeof data.bundleText !== 'string') return;
 
     booted = true;

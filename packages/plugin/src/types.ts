@@ -574,6 +574,28 @@ export interface SourceInfo {
   proxyOrigin?: string;
 }
 
+/** Optional runtime capabilities advertised by a host shell in `InitPayload`. */
+export interface HostCapabilities {
+  /** Additional plugin → shell RPC methods supported beyond the v1.0 baseline. */
+  rpcs?: string[];
+  /** Additional plugin → shell notification methods supported beyond the v1.0 baseline. */
+  notifications?: string[];
+  /** Supported `SettingsField` types beyond the v1.0 baseline. */
+  settingsFieldTypes?: string[];
+  /** Supported `ExportFormat` values beyond the v1.0 baseline. */
+  exportFormats?: string[];
+  /** Named feature flags supported by the host shell. */
+  features?: string[];
+}
+
+/** Optional runtime capabilities advertised by a plugin in `booted` or `ReadyPayload`. */
+export interface PluginRuntimeCapabilities {
+  /** Additional shell → plugin RPC methods implemented beyond `export`. */
+  rpcs?: string[];
+  /** Named feature flags implemented by the plugin. */
+  features?: string[];
+}
+
 /** Initial session configuration pushed once per boot from shell → plugin after `booted`. */
 export interface InitPayload {
   protocolVersion: ProtocolVersion;
@@ -586,12 +608,16 @@ export interface InitPayload {
   settings: SettingsValues;
   pluginState: PluginState;
   sourceInfo: SourceInfo;
+  /** Optional host capability advertisement for runtime forward/backward compatibility. */
+  hostCapabilities?: HostCapabilities;
 }
 
 /** Capabilities returned by a plugin's `onInit` callback to signal readiness to the shell. */
 export interface ReadyPayload {
   settingsSchema: SettingsSchema;
   supportedExports: ExportFormat[];
+  /** Optional plugin capability advertisement for runtime forward/backward compatibility. */
+  pluginCapabilities?: PluginRuntimeCapabilities;
 }
 
 // ---------------------------------------------------------------------------
@@ -607,6 +633,7 @@ export type ErrorCode =
   | 'TIMEOUT'
   | 'INVALID_PARAMS'
   | 'UNSUPPORTED_FORMAT'
+  | 'UNSUPPORTED_METHOD'
   | 'NETWORK_ERROR'
   | 'FORBIDDEN'
   | 'INTERNAL_ERROR';
@@ -667,7 +694,11 @@ export type ShellToPluginNotification =
 
 /** Union of all one-way notification envelopes sent from plugin → shell. */
 export type PluginToShellNotification =
-  | { kind: 'notification'; method: 'booted'; params?: Record<string, never> }
+  | {
+      kind: 'notification';
+      method: 'booted';
+      params?: { pluginCapabilities?: PluginRuntimeCapabilities } | Record<string, never>;
+    }
   | { kind: 'notification'; method: 'ready'; params: ReadyPayload }
   | { kind: 'notification'; method: 'selectPerson'; params: { personId: string | null } }
   | { kind: 'notification'; method: 'requestRootPerson'; params: { personId: string } }

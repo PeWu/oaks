@@ -12,6 +12,21 @@ const VALID_ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const VALID_LOCALE_KEY = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/;
 const MAX_LOCALE_ENTRIES = 50;
 
+function isSafeBundleUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+    try {
+      new URL(trimmed);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  // Relative paths without scheme or protocol-relative prefix (blocks javascript:, data:, blob:, etc.)
+  return !trimmed.startsWith('//') && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
+}
+
 function isSafeImageRef(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
@@ -111,11 +126,18 @@ export function isValidNetworkOriginWithOptions(
 
 /**
  * Zero-dependency runtime validator matching `manifest.v1.schema.json`.
+ *
+ * By default (`strict: true`), unknown properties and unrecognized `supportedFormats` /
+ * `capabilities.queries` values are rejected (recommended for authoring tools and CI).
+ * Pass `strict: false` for runtime forward compatibility in host shells so unknown
+ * optional metadata fields, future format names (while at least one known format remains),
+ * and future query capability names are accepted.
  */
 export function validatePluginManifest(
   input: unknown,
-  options?: { allowLocalHttpNetworkAccess?: boolean },
+  options?: { allowLocalHttpNetworkAccess?: boolean; strict?: boolean },
 ): ManifestValidationResult {
+  const strict = options?.strict !== false;
   const errors: string[] = [];
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return { valid: false, errors: ['Manifest must be a JSON object'] };
@@ -147,9 +169,11 @@ export function validatePluginManifest(
     'supportedFormats',
     'capabilities',
   ]);
-  for (const key of Object.keys(obj)) {
-    if (!allowedKeys.has(key)) {
-      errors.push(`Unknown manifest property: ${key}`);
+  if (strict) {
+    for (const key of Object.keys(obj)) {
+      if (!allowedKeys.has(key)) {
+        errors.push(`Unknown manifest property: ${key}`);
+      }
     }
   }
 
@@ -255,9 +279,11 @@ export function validatePluginManifest(
           continue;
         }
         const loc = value as Record<string, unknown>;
-        for (const k of Object.keys(loc)) {
-          if (k !== 'title' && k !== 'description' && k !== 'readme') {
-            errors.push(`Unknown locales["${lang}"] property: ${k}`);
+        if (strict) {
+          for (const k of Object.keys(loc)) {
+            if (k !== 'title' && k !== 'description' && k !== 'readme') {
+              errors.push(`Unknown locales["${lang}"] property: ${k}`);
+            }
           }
         }
         if (loc.title !== undefined) {
@@ -302,9 +328,11 @@ export function validatePluginManifest(
           return;
         }
         const s = shot as Record<string, unknown>;
-        for (const k of Object.keys(s)) {
-          if (k !== 'url' && k !== 'caption') {
-            errors.push(`Unknown screenshots[${idx}] property: ${k}`);
+        if (strict) {
+          for (const k of Object.keys(s)) {
+            if (k !== 'url' && k !== 'caption') {
+              errors.push(`Unknown screenshots[${idx}] property: ${k}`);
+            }
           }
         }
         if (typeof s.url !== 'string' || !isSafeImageRef(s.url)) {
@@ -328,9 +356,11 @@ export function validatePluginManifest(
           return;
         }
         const c = entry as Record<string, unknown>;
-        for (const k of Object.keys(c)) {
-          if (k !== 'version' && k !== 'date' && k !== 'changes') {
-            errors.push(`Unknown changelog[${idx}] property: ${k}`);
+        if (strict) {
+          for (const k of Object.keys(c)) {
+            if (k !== 'version' && k !== 'date' && k !== 'changes') {
+              errors.push(`Unknown changelog[${idx}] property: ${k}`);
+            }
           }
         }
         if (
@@ -360,8 +390,8 @@ export function validatePluginManifest(
   if (obj.protocolVersion !== OAKS_PROTOCOL_VERSION) {
     errors.push(`protocolVersion must be "${OAKS_PROTOCOL_VERSION}"`);
   }
-  if (typeof obj.bundleUrl !== 'string' || obj.bundleUrl.trim().length === 0) {
-    errors.push('bundleUrl must be a non-empty string');
+  if (typeof obj.bundleUrl !== 'string' || !isSafeBundleUrl(obj.bundleUrl)) {
+    errors.push('bundleUrl must be an https://, http://, or relative URL');
   }
   if (typeof obj.sha256 !== 'string' || !VALID_SHA256.test(obj.sha256)) {
     errors.push('sha256 must be a 64-character lowercase hex string');
@@ -393,14 +423,25 @@ export function validatePluginManifest(
     errors.push('supportedFormats must be a non-empty array');
   } else {
     const seen = new Set<string>();
+    let recognizedCount = 0;
     for (const fmt of obj.supportedFormats) {
-      if (typeof fmt !== 'string' || !VALID_FORMATS.has(fmt)) {
+      if (typeof fmt !== 'string' || fmt.trim().length === 0) {
         errors.push(`Invalid supportedFormat "${String(fmt)}"`);
       } else if (seen.has(fmt)) {
         errors.push(`Duplicate supportedFormat "${fmt}"`);
+      } else if (!VALID_FORMATS.has(fmt)) {
+        if (strict) {
+          errors.push(`Invalid supportedFormat "${fmt}"`);
+        } else {
+          seen.add(fmt);
+        }
       } else {
         seen.add(fmt);
+        recognizedCount++;
       }
+    }
+    if (!strict && recognizedCount === 0) {
+      errors.push('supportedFormats must contain at least one recognized format');
     }
   }
 
@@ -412,9 +453,11 @@ export function validatePluginManifest(
     errors.push('capabilities must be an object');
   } else {
     const caps = obj.capabilities as Record<string, unknown>;
-    for (const key of Object.keys(caps)) {
-      if (key !== 'queries' && key !== 'requiresCompleteDataset') {
-        errors.push(`Unknown capabilities property: ${key}`);
+    if (strict) {
+      for (const key of Object.keys(caps)) {
+        if (key !== 'queries' && key !== 'requiresCompleteDataset') {
+          errors.push(`Unknown capabilities property: ${key}`);
+        }
       }
     }
     if (!Array.isArray(caps.queries) || caps.queries.length === 0) {
@@ -422,10 +465,16 @@ export function validatePluginManifest(
     } else {
       const seen = new Set<string>();
       for (const q of caps.queries) {
-        if (typeof q !== 'string' || !VALID_QUERIES.has(q)) {
+        if (typeof q !== 'string' || q.trim().length === 0) {
           errors.push(`Invalid capability query "${String(q)}"`);
         } else if (seen.has(q)) {
           errors.push(`Duplicate capability query "${q}"`);
+        } else if (!VALID_QUERIES.has(q)) {
+          if (strict) {
+            errors.push(`Invalid capability query "${q}"`);
+          } else {
+            seen.add(q);
+          }
         } else {
           seen.add(q);
         }

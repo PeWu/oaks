@@ -155,3 +155,90 @@ it('lets nonblocking renders cancel B, paint C and export C despite late B', asy
   expect(sent.some((m) => m.kind === 'notification' && m.method === 'fatalError')).toBe(false);
   handle.destroy();
 });
+
+it('returns UNSUPPORTED_METHOD for unknown RPC requests, ignores duplicate init, and rejects export before init completes', async () => {
+  const sent: PluginToShellMessage[] = [];
+  const port = {
+    start: vi.fn(),
+    close: vi.fn(),
+    postMessage: (m: PluginToShellMessage) => sent.push(m),
+    onmessage: (_ev: { data: ShellToPluginMessage }) => {},
+  };
+  let releaseInit!: () => void;
+  let initCalls = 0;
+  let openLinkSignal: AbortController | null = null;
+  const handle = createPlugin<'simple'>(
+    {
+      async onInit(_init, ctx) {
+        initCalls++;
+        openLinkSignal = new AbortController();
+        const linkPromise = ctx.openPersonLink('I1', 'https://example.org', {
+          signal: openLinkSignal.signal,
+        });
+        openLinkSignal.abort();
+        await expect(linkPromise).rejects.toMatchObject({ code: 'CANCELLED' });
+        await new Promise<void>((r) => {
+          releaseInit = r;
+        });
+        return { settingsSchema: { sections: [] }, supportedExports: ['svg'] };
+      },
+      onExport() {
+        return { mimeType: 'image/svg+xml', data: '<svg/>' };
+      },
+    },
+    { port: port as unknown as MessagePort, forwardHostShortcuts: false },
+  );
+
+  const initMsg: ShellToPluginMessage = {
+    kind: 'notification',
+    method: 'init',
+    params: {
+      protocolVersion: '1',
+      paneId: 'pane',
+      activeFormat: 'simple',
+      locale: 'en',
+      theme: 'light',
+      rootPersonId: 'A',
+      selectedPersonId: null,
+      settings: {},
+      pluginState: null,
+      sourceInfo: { id: 's', label: 's', nativeFormat: 'simple', isEager: true },
+    },
+  };
+  port.onmessage({ data: initMsg });
+  port.onmessage({ data: initMsg });
+  // Export while onInit is still pending
+  port.onmessage({
+    data: { kind: 'request', requestId: 'early-exp', method: 'export', params: { format: 'svg' } },
+  });
+  // Unknown RPC method
+  port.onmessage({
+    data: {
+      kind: 'request',
+      requestId: 'unk-1',
+      method: 'fitToView',
+      params: {},
+    } as unknown as ShellToPluginMessage,
+  });
+  await tick();
+  expect(initCalls).toBe(1);
+  expect(sent).toContainEqual({
+    kind: 'response',
+    requestId: 'early-exp',
+    payload: {
+      ok: false,
+      error: { code: 'INTERNAL_ERROR', message: 'Plugin is not initialized yet' },
+    },
+  });
+  expect(sent).toContainEqual({
+    kind: 'response',
+    requestId: 'unk-1',
+    payload: {
+      ok: false,
+      error: { code: 'UNSUPPORTED_METHOD', message: 'Unknown RPC method: fitToView' },
+    },
+  });
+  releaseInit();
+  await tick();
+  handle.destroy();
+});

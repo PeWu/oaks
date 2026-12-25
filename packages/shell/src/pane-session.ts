@@ -5,6 +5,7 @@ import {
   type ExportFormat,
   type ExportOptions,
   type ExportResult,
+  type HostCapabilities,
   type HostShortcutEvent,
   type InitPayload,
   type OaksBootstrapMessage,
@@ -83,6 +84,10 @@ export interface PaneSessionOptions {
   windowOpener?: WindowOpener;
   /** Testing only: allow http://localhost[:port] in manifest.networkAccess. */
   allowLocalHttpNetworkAccess?: boolean;
+  /** Optional host runtime capabilities advertised in `InitPayload.hostCapabilities`. */
+  hostCapabilities?: HostCapabilities;
+  /** Maximum concurrent in-flight plugin → shell RPC requests per pane. Default 64. */
+  maxConcurrentRequests?: number;
   callbacks?: PaneSessionCallbacks;
 }
 
@@ -126,6 +131,8 @@ export class PaneSession {
   private queryCache: QueryCache;
   private readonly windowOpener?: WindowOpener;
   private readonly allowLocalHttpNetworkAccess: boolean;
+  private readonly hostCapabilities?: HostCapabilities;
+  private readonly maxConcurrentRequests: number;
   private readonly callbacks: PaneSessionCallbacks;
 
   private state: PaneSessionState = 'idle';
@@ -163,6 +170,8 @@ export class PaneSession {
     this.queryCache = options.queryCache ?? new QueryCache();
     this.windowOpener = options.windowOpener;
     this.allowLocalHttpNetworkAccess = Boolean(options.allowLocalHttpNetworkAccess);
+    this.hostCapabilities = options.hostCapabilities;
+    this.maxConcurrentRequests = Math.max(1, options.maxConcurrentRequests ?? 64);
     this.callbacks = options.callbacks ?? {};
   }
 
@@ -553,6 +562,7 @@ export class PaneSession {
           settings: { ...this.settings },
           pluginState: this.pluginState,
           sourceInfo: this.dataSource.getSourceInfo(),
+          ...(this.hostCapabilities ? { hostCapabilities: this.hostCapabilities } : {}),
         };
         this.post({ kind: 'notification', method: 'init', params: init });
       };
@@ -580,7 +590,13 @@ export class PaneSession {
                 break;
               }
               case 'ready': {
-                if (!settled && params && typeof params === 'object') {
+                if (
+                  !settled &&
+                  params &&
+                  typeof params === 'object' &&
+                  isValidSettingsSchema((params as { settingsSchema?: unknown }).settingsSchema) &&
+                  Array.isArray((params as { supportedExports?: unknown }).supportedExports)
+                ) {
                   settled = true;
                   if (this.pendingBootReject === rejectBoot) {
                     this.pendingBootReject = null;
@@ -595,7 +611,8 @@ export class PaneSession {
               }
               case 'selectPerson': {
                 if (!params || typeof params !== 'object' || !('personId' in params)) break;
-                const personId = (params as { personId: string | null }).personId;
+                const personId = (params as { personId: unknown }).personId;
+                if (personId !== null && typeof personId !== 'string') break;
                 this.selectedPersonId = personId;
                 this.callbacks.onSelectPerson?.(personId);
                 break;
@@ -608,7 +625,6 @@ export class PaneSession {
                 )
                   break;
                 const personId = (params as { personId: string }).personId;
-                this.rootPersonId = personId;
                 this.callbacks.onRequestRootPerson?.(personId);
                 break;
               }
@@ -620,7 +636,12 @@ export class PaneSession {
                 break;
               }
               case 'updateSettingsSchema': {
-                if (!params || typeof params !== 'object' || !('settingsSchema' in params)) break;
+                if (
+                  !params ||
+                  typeof params !== 'object' ||
+                  !isValidSettingsSchema((params as { settingsSchema?: unknown }).settingsSchema)
+                )
+                  break;
                 const sc = (params as { settingsSchema: SettingsSchema }).settingsSchema;
                 if (this.readyPayload) {
                   this.readyPayload = { ...this.readyPayload, settingsSchema: sc };
@@ -688,19 +709,32 @@ export class PaneSession {
           }
 
           if (msg.kind === 'response') {
+            if (typeof msg.requestId !== 'string') return;
+            const payload = msg.payload as unknown;
+            if (!payload || typeof payload !== 'object') return;
+            const ok = (payload as { ok?: unknown }).ok;
+            if (typeof ok !== 'boolean') return;
             const pending = this.pendingExports.get(msg.requestId);
             if (!pending) return;
             this.pendingExports.delete(msg.requestId);
             pending.cleanup();
-            if (msg.payload.ok) {
-              pending.resolve(msg.payload.result as ExportResult);
+            if (ok) {
+              pending.resolve((payload as { result: ExportResult }).result);
             } else {
-              pending.reject(new Error(msg.payload.error.message));
+              const err = (payload as { error?: unknown }).error;
+              const errMsg =
+                err &&
+                typeof err === 'object' &&
+                typeof (err as { message?: unknown }).message === 'string'
+                  ? (err as { message: string }).message
+                  : 'Export failed';
+              pending.reject(new Error(errMsg));
             }
             return;
           }
 
           if (msg.kind === 'request') {
+            if (typeof msg.requestId !== 'string' || msg.requestId.length === 0) return;
             void this.handlePluginRequest(msg, cfg.activeFormat, myEpoch, targetPort);
           }
         };
@@ -750,7 +784,11 @@ export class PaneSession {
           };
           this.callbacks.onFatalError?.(errInfo);
           fail(new Error(errInfo.message));
-        } else if (cfg.mode === 'dev' && data.type === 'oaks:dev-ready') {
+        } else if (
+          cfg.mode === 'dev' &&
+          data.type === 'oaks:dev-ready' &&
+          (data.protocolVersion === undefined || data.protocolVersion === OAKS_PROTOCOL_VERSION)
+        ) {
           transferPort(true);
         }
       };
@@ -780,10 +818,8 @@ export class PaneSession {
     epoch: number,
     requestPort: MessagePort,
   ): Promise<void> {
-    const ac = new AbortController();
-    this.inflight.set(req.requestId, ac);
-
     const isStale = () => this.sessionEpoch !== epoch || this.port !== requestPort;
+    const ac = new AbortController();
 
     const cleanupInflight = () => {
       if (this.inflight.get(req.requestId) === ac) {
@@ -805,6 +841,21 @@ export class PaneSession {
       if (isStale()) return;
       this.post({ kind: 'response', requestId: req.requestId, payload: { ok: false, error } });
     };
+
+    const existing = this.inflight.get(req.requestId);
+    if (existing) {
+      existing.abort();
+      this.inflight.delete(req.requestId);
+    }
+    if (this.inflight.size >= this.maxConcurrentRequests) {
+      respondErr({
+        code: 'RATE_LIMITED',
+        message: 'Too many concurrent requests',
+        retryable: true,
+      });
+      return;
+    }
+    this.inflight.set(req.requestId, ac);
 
     try {
       const validationError = validatePluginRequestParams(req);
@@ -908,7 +959,7 @@ export class PaneSession {
 
         default: {
           respondErr({
-            code: 'INVALID_PARAMS',
+            code: 'UNSUPPORTED_METHOD',
             message: `Unknown RPC method: ${String((req as { method?: unknown }).method)}`,
           });
           break;
@@ -1052,6 +1103,8 @@ export class PaneSession {
     } else if (
       direction === 'plugin->shell' &&
       message.kind === 'response' &&
+      message.payload &&
+      typeof message.payload === 'object' &&
       message.payload.ok &&
       message.payload.result &&
       typeof message.payload.result === 'object' &&
@@ -1235,6 +1288,12 @@ function validatePluginRequestParams(req: PluginToShellRequest): string | null {
   }
 }
 
+function isValidSettingsSchema(value: unknown): value is SettingsSchema {
+  return Boolean(
+    value && typeof value === 'object' && Array.isArray((value as { sections?: unknown }).sections),
+  );
+}
+
 function classifyErrorCode(err: unknown): ProtocolError['code'] {
   if (err && typeof err === 'object' && 'code' in err) {
     const c = String((err as { code: unknown }).code);
@@ -1246,6 +1305,7 @@ function classifyErrorCode(err: unknown): ProtocolError['code'] {
       c === 'TIMEOUT' ||
       c === 'INVALID_PARAMS' ||
       c === 'UNSUPPORTED_FORMAT' ||
+      c === 'UNSUPPORTED_METHOD' ||
       c === 'NETWORK_ERROR' ||
       c === 'FORBIDDEN'
     ) {

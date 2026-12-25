@@ -23,7 +23,7 @@ Core invariants:
 
 ## 2. Static Plugin Manifest (`manifest.json`)
 
-Before executing any plugin code, the shell obtains and validates the static `PluginManifest` JSON against `@oaksjs/plugin/manifest-schema` (implemented at runtime by `validatePluginManifest` in `@oaksjs/plugin/manifest`). Unknown properties are rejected (`additionalProperties: false`) on the root manifest object as well as nested `capabilities`, `screenshots[]`, and `changelog[]` objects.
+Before executing any plugin code, the shell obtains and validates the static `PluginManifest` JSON against `@oaksjs/plugin/manifest-schema` (implemented at runtime by `validatePluginManifest` in `@oaksjs/plugin/manifest`). By default (`strict: true`, used by authoring tools and registry CI), unknown properties are rejected (`additionalProperties: false`) on the root manifest object as well as nested `capabilities`, `locales`, `screenshots[]`, and `changelog[]` objects. Host shells may pass `strict: false` (the default in `PluginBundleLoader`) to ignore unknown optional metadata properties, future `capabilities.queries` entries, and unrecognized `supportedFormats` entries (as long as at least one recognized format remains) for forward compatibility while still strictly validating all security-critical fields (`protocolVersion`, `bundleUrl`, `sha256`, `networkAccess`).
 
 **Where manifests come from:** Manifest discovery is intentionally decoupled from the OAKS wire protocol so shells are not tied to a single store. A shell typically obtains manifests from one or more of:
 - **A plugin registry / catalog** (e.g., a curated static `registry.json` index containing embedded manifests or manifest URLs, hosted on a CDN or served alongside the shell).
@@ -150,14 +150,15 @@ type NotificationMessage = { kind: 'notification'; method: string; params?: unkn
 
 | `method` | `params` | Description |
 | :--- | :--- | :--- |
-| `booted` | `{}` (optional) | Signals plugin SDK attached `MessagePort` and is ready for `init` |
-| `ready` | `ReadyPayload` | Signals initial render/setup done; declares `settingsSchema` & `supportedExports` |
+| `booted` | `{ pluginCapabilities?: PluginRuntimeCapabilities }` (optional) | Signals plugin SDK attached `MessagePort` and is ready for `init` |
+| `ready` | `ReadyPayload` | Signals initial render/setup done; declares `settingsSchema`, `supportedExports`, and optional `pluginCapabilities` |
 | `selectPerson` | `{ personId: string \| null }` | User selected a person in the visualization |
-| `requestRootPerson` | `{ personId: string }` | User requested re-rooting the visualization on `personId` |
+| `requestRootPerson` | `{ personId: string }` | User requested re-rooting the visualization on `personId` (host responds with `setRootPerson` if accepted) |
 | `updatePluginState` | `{ pluginState: PluginState }` | Persists opaque JSON-serializable view state (e.g. collapsed branches) |
 | `updateSettingsSchema` | `{ settingsSchema: SettingsSchema }` | Replaces dynamic/localized settings schema after boot (e.g. on locale change) |
 | `cancelRequest` | `{ requestId: string }` | Cancels an in-flight plugin→shell query (`AbortSignal`) |
 | `fatalError` | `{ message: string; stack?: string; source?: string }` | Uncaught error or explicit plugin fatal error report |
+| `hostShortcut` | `HostShortcutEvent` | Forwards an unhandled host-level keyboard shortcut (`{ key, code?, ctrlKey?, metaKey?, altKey?, shiftKey? }`) from the sandboxed iframe to the shell |
 
 ### 4.3 RPC Requests
 
@@ -177,10 +178,12 @@ type NotificationMessage = { kind: 'notification'; method: string; params?: unkn
 | :--- | :--- | :---: |
 | `CANCELLED` | Aborted via `cancelRequest` or session teardown | `false` |
 | `NOT_FOUND` | Person or media ID does not exist | `false` |
-| `RATE_LIMITED` | Upstream data source throttled requests | `true` |
+| `PRIVATE_PROFILE` | Requested profile exists but is restricted/private | `false` |
+| `RATE_LIMITED` | Upstream data source throttled requests or pane exceeded concurrency limit | `true` |
 | `TIMEOUT` | Operation exceeded deadline | `true` |
 | `INVALID_PARAMS` | Missing or malformed RPC parameters | `false` |
 | `UNSUPPORTED_FORMAT` | Unsupported data format or export format | `false` |
+| `UNSUPPORTED_METHOD` | Receiver does not implement the requested RPC method | `false` |
 | `NETWORK_ERROR` | Upstream network failure | `true` |
 | `FORBIDDEN` | Security policy rejected the call | `false` |
 | `INTERNAL_ERROR` | Unexpected internal error | `false` |
@@ -202,6 +205,19 @@ interface SourceInfo {
   proxyOrigin?: string;
 }
 
+interface HostCapabilities {
+  rpcs?: string[];
+  notifications?: string[];
+  settingsFieldTypes?: string[];
+  exportFormats?: string[];
+  features?: string[];
+}
+
+interface PluginRuntimeCapabilities {
+  rpcs?: string[];
+  features?: string[];
+}
+
 interface InitPayload {
   protocolVersion: '1';
   paneId: string;
@@ -213,11 +229,13 @@ interface InitPayload {
   settings: Record<string, boolean | number | string>;
   pluginState: Record<string, unknown> | null;
   sourceInfo: SourceInfo;
+  hostCapabilities?: HostCapabilities;
 }
 
 interface ReadyPayload {
   settingsSchema: SettingsSchema;
   supportedExports: Array<'svg' | 'png' | 'pdf' | 'print-html'>;
+  pluginCapabilities?: PluginRuntimeCapabilities;
 }
 ```
 
@@ -358,6 +376,7 @@ interface HubPerson {
   sex: 'M' | 'F' | 'X' | 'U';
   events: (string | HubEvent)[];
   parentFamilyIds: string[];
+  parentFamilyLinks?: { familyId: string; pedigree: string }[];
   spouseFamilyIds: string[];
   mediaIds: string[];
   primaryMediaId?: string;
@@ -392,8 +411,8 @@ interface HubData {
 
 > **`hubToSimple` conversion conventions:** When `@oaksjs/shell` converts `HubData` → `SimpleData`, events with `type === 'BIRT'`, `'DEAT'`, `'MARR'`, `'DIV'` map to `birth`, `death`, `marriage`, `divorce` (other events go to `otherEvents`), and `HubAttribute` entries with `type === 'OCCU'` / `'TITL'` map to `occupations` / `titles`.
 
-- **`GedcomData`:** Lossless parsed GEDCOM AST (`records: GedcomRecord[]`, optional `mediaIndex`) available via direct passthrough when `source.nativeFormat === 'gedcom'`.
-- **`WikiTreeData`:** Native public WikiTree profile objects (`people: WikiTreePerson[]`, optional `mediaIndex`) available via direct passthrough when `source.nativeFormat === 'wikitree'`.
+- **`GedcomData`:** Lossless parsed GEDCOM AST (`records: GedcomRecord[]`, optional `mediaIndex`, optional `gedcomVersion` preserved from `HEAD -> GEDC -> VERS` on partial subgraphs) available via direct passthrough when `source.nativeFormat === 'gedcom'`.
+- **`WikiTreeData`:** Native public WikiTree profile objects (`people: WikiTreePerson[]`, optional `mediaIndex`; `WikiTreePerson` may also carry `FatherPedigree` / `MotherPedigree` projections when explicit pedigree evidence exists) available via direct passthrough when `source.nativeFormat === 'wikitree'`.
 
 ### 5.4 Declarative `SettingsSchema` & `ExportOptions`
 
@@ -505,3 +524,21 @@ At boot, `negotiateFormat(sourceNativeFormat, manifest.supportedFormats)` picks 
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">
   ```
   before invoking `contentWindow.print()`.
+
+---
+
+## 9. Versioning & Extensibility
+
+OAKS v1 keeps `protocolVersion: "1"` for all backwards-compatible additive extensions so newer plugins and older hosts (and vice versa) can interoperate safely:
+
+1. **Runtime capability negotiation:**
+   - Shells MAY advertise optional capabilities in `InitPayload.hostCapabilities`. When omitted (e.g. baseline v1.0 hosts), plugins MUST assume only the baseline v1.0 contract and fall back accordingly (e.g. avoiding unadvertised `SettingsField` types, `ExportFormat`s, or RPC methods).
+   - Plugins MAY advertise optional capabilities in `booted` or `ReadyPayload.pluginCapabilities`. When omitted, shells MUST NOT invoke new shell → plugin RPC requests beyond `export`.
+2. **Unknown messages:**
+   - Unknown one-way **notifications** in either direction MUST be silently ignored.
+   - Unknown **RPC requests** in either direction MUST be answered with `{ ok: false, error: { code: "UNSUPPORTED_METHOD", message } }`. (Note: baseline v1.0 shells returned `INVALID_PARAMS` and baseline v1.0 plugins dropped unknown shell → plugin RPCs, so senders should check advertised capabilities first.)
+3. **Manifest forward compatibility:**
+   - Authoring tools and registry CI validate manifests in strict mode (`strict: true`, rejecting unknown keys/formats/queries).
+   - Runtime shells SHOULD validate manifests with `strict: false` so future optional metadata fields, `capabilities.queries`, and additional `supportedFormats` entries do not break loading when at least one recognized format remains. Security-critical fields (`protocolVersion`, `bundleUrl`, `sha256`, `networkAccess`) remain strictly validated.
+4. **Breaking changes (`protocolVersion: "2"`):**
+   - Increment `protocolVersion` only when a plugin cannot safely degrade on a v1 host (e.g. new iframe sandbox flags, CSP relaxations, or incompatible wire envelope changes).

@@ -43,7 +43,10 @@ class TestPort {
     this.onmessage?.({ data });
   }
 }
-function mount(source: Partial<DataSource> = {}) {
+function mount(
+  source: Partial<DataSource> = {},
+  extraOpts: Partial<ConstructorParameters<typeof PaneSession>[0]> = {},
+) {
   const ports: TestPort[] = [];
   vi.stubGlobal(
     'MessageChannel',
@@ -81,6 +84,7 @@ function mount(source: Partial<DataSource> = {}) {
     dataSource: { nativeFormat: 'simple', getSourceInfo: () => ({}), ...source } as DataSource,
     windowOpener,
     callbacks: { onPopupBlocked },
+    ...extraOpts,
   });
   const ready = pane.mountDevMode({ url: 'http://localhost:5174', supportedFormats: ['simple'] });
   const devReady = () =>
@@ -190,5 +194,97 @@ it.each([
     );
   }
   expect(getAll).toHaveBeenCalledTimes(calls);
+  pane.destroy();
+});
+
+it('hardens inbound frames, forwards hostCapabilities, caps concurrency, and does not mutate root on requestRootPerson', async () => {
+  const roots: string[] = [];
+  const selected: Array<string | null> = [];
+  const signals: AbortSignal[] = [];
+  const resolvers: Array<() => void> = [];
+  const getAll = vi.fn(
+    (opts?: { signal?: AbortSignal; rootPersonId?: string }) =>
+      new Promise<{
+        format: 'simple';
+        data: { individuals: never[]; families: never[] };
+        complete: boolean;
+      }>((resolve) => {
+        if (opts?.signal) signals.push(opts.signal);
+        resolvers.push(() =>
+          resolve({ format: 'simple', data: { individuals: [], families: [] }, complete: false }),
+        );
+      }),
+  );
+  const { ports, pane, ready, load } = mount(
+    { isEager: false, getAll },
+    {
+      hostCapabilities: { rpcs: ['searchPeople'], features: ['test'] },
+      maxConcurrentRequests: 1,
+      callbacks: {
+        onRequestRootPerson: (id) => roots.push(id),
+        onSelectPerson: (id) => selected.push(id),
+        onProtocolMessage: () => {},
+      },
+    },
+  );
+  load();
+  const port = ports[0]!;
+  port.send(booted);
+  expect(port.postMessage).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: 'notification',
+      method: 'init',
+      params: expect.objectContaining({
+        hostCapabilities: { rpcs: ['searchPeople'], features: ['test'] },
+      }),
+    }),
+  );
+
+  // Malformed ready is ignored
+  port.send({ kind: 'notification', method: 'ready', params: { bad: true } });
+  expect(pane.currentState).toBe('booting');
+
+  port.send(readyMessage);
+  await ready;
+
+  // Malformed response / selectPerson do not throw
+  port.send({ kind: 'response', requestId: 's_exp_1', payload: null });
+  port.send({ kind: 'notification', method: 'selectPerson', params: { personId: 123 } });
+  expect(selected).toEqual([]);
+
+  // requestRootPerson notifies callback without mutating internal rootPersonId
+  port.send({ kind: 'notification', method: 'requestRootPerson', params: { personId: 'B' } });
+  expect(roots).toEqual(['B']);
+  port.send({ kind: 'request', method: 'getAll', requestId: 'r1', params: {} });
+  expect(getAll).toHaveBeenLastCalledWith(expect.objectContaining({ rootPersonId: 'A' }));
+
+  // Exceeding maxConcurrentRequests returns RATE_LIMITED
+  port.send({ kind: 'request', method: 'getAll', requestId: 'r2', params: {} });
+  expect(port.postMessage).toHaveBeenLastCalledWith({
+    kind: 'response',
+    requestId: 'r2',
+    payload: {
+      ok: false,
+      error: { code: 'RATE_LIMITED', message: 'Too many concurrent requests', retryable: true },
+    },
+  });
+
+  // Duplicate requestId aborts prior controller
+  port.send({ kind: 'request', method: 'getAll', requestId: 'r1', params: {} });
+  expect(signals[0]?.aborted).toBe(true);
+  resolvers.forEach((fn) => fn());
+  await new Promise((r) => setImmediate(r));
+
+  // Unknown RPC returns UNSUPPORTED_METHOD
+  port.send({ kind: 'request', method: 'futureRpc', requestId: 'u1', params: {} });
+  await Promise.resolve();
+  expect(port.postMessage).toHaveBeenLastCalledWith({
+    kind: 'response',
+    requestId: 'u1',
+    payload: {
+      ok: false,
+      error: { code: 'UNSUPPORTED_METHOD', message: 'Unknown RPC method: futureRpc' },
+    },
+  });
   pane.destroy();
 });
