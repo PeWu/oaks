@@ -1,5 +1,13 @@
 # @oaksjs/plugin
 
+## 0.1.11
+
+### Patch Changes
+
+- Add optional `HostCapabilities` / `PluginRuntimeCapabilities` capability negotiation types and the `UNSUPPORTED_METHOD` error code.
+- Reply with `UNSUPPORTED_METHOD` for unknown shell-to-plugin RPC requests, reject `export` before initialization finishes, deduplicate `init`, accept optional `QueryCallOptions` (`signal`) in `openPersonLink()`, and add `forwardHostShortcuts` option to `createPlugin()`.
+- Add `strict` option (default `true`) to `validatePluginManifest()` for forward-compatible host parsing, and enforce safe `bundleUrl` patterns in both the runtime validator and `manifest.v1.schema.json`.
+
 ## 0.1.10
 
 ### Patch Changes

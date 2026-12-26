@@ -1,5 +1,14 @@
 # @oaksjs/shell
 
+## 0.2.10
+
+### Patch Changes
+
+- Emit default `hostCapabilities` (configurable via `PaneSessionOptions.hostCapabilities`) and add `maxConcurrentRequests` limiting in `PaneSession`.
+- Harden runtime message handling in `PaneSession` and `buildSrcdocHtml` (validate `protocolVersion`, `requestId`, response payloads, `selectPerson`, and `updateSettingsSchema`; leave `rootPersonId` unchanged until host confirms).
+- Add `strictManifest` option (default `false`) to `PluginBundleLoader` for forward-compatible manifest validation.
+- Updated dependencies: `@oaksjs/plugin@0.1.11`.
+
 ## 0.2.9
 
 ### Patch Changes

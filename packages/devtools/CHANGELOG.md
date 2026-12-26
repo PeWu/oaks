@@ -1,5 +1,13 @@
 # @oaksjs/devtools
 
+## 0.3.6
+
+### Patch Changes
+
+- Return `UNSUPPORTED_METHOD` for unknown RPC methods in `createMockPluginHost()`.
+- Rebuild the bundled Dev Shell UI (`dist/ui/app.js`) with `@oaksjs/shell@0.2.10` and `@oaksjs/plugin@0.1.11`.
+- Updated dependencies: `@oaksjs/plugin@0.1.11`, `@oaksjs/shell@0.2.10`.
+
 ## 0.3.5
 
 ### Patch Changes

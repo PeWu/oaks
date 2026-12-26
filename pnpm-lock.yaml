@@ -307,10 +307,10 @@ importers:
         specifier: ^0.2.9
         version: link:../datasource
       '@oaksjs/plugin':
-        specifier: ^0.1.9
+        specifier: ^0.1.11
         version: link:../plugin
       '@oaksjs/shell':
-        specifier: ^0.2.7
+        specifier: ^0.2.10
         version: link:../shell
       esbuild:
         specifier: ^0.25.4
@@ -338,7 +338,7 @@ importers:
   packages/shell:
     dependencies:
       '@oaksjs/plugin':
-        specifier: ^0.1.10
+        specifier: ^0.1.11
         version: link:../plugin
     devDependencies:
       typescript:
