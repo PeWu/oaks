@@ -66,10 +66,10 @@ Update `package.json` with `"type": "module"` and standard scripts:
     "validate": "oaks validate --registry --manifest dist/manifest.json --bundle dist/plugin.js"
   },
   "dependencies": {
-    "@oaksjs/plugin": "^0.1.7"
+    "@oaksjs/plugin": "^1.0.0"
   },
   "devDependencies": {
-    "@oaksjs/devtools": "^0.3.3",
+    "@oaksjs/devtools": "^1.0.0",
     "typescript": "^5.8.3"
   }
 }

@@ -49,10 +49,10 @@ npm install -D @oaksjs/devtools typescript
     "validate": "oaks validate --registry --manifest dist/manifest.json --bundle dist/plugin.js"
   },
   "dependencies": {
-    "@oaksjs/plugin": "^0.1.6"
+    "@oaksjs/plugin": "^1.0.0"
   },
   "devDependencies": {
-    "@oaksjs/devtools": "^0.3.2",
+    "@oaksjs/devtools": "^1.0.0",
     "typescript": "^5.8.3"
   }
 }

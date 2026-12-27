@@ -26,10 +26,10 @@
   },
   "devDependencies": {
     "@changesets/cli": "^2.29.4",
-    "@oaksjs/datasource": "^0.2.1",
+    "@oaksjs/datasource": "^1.0.0",
     "@oaksjs/devtools": "workspace:*",
-    "@oaksjs/plugin": "^0.1.0",
-    "@oaksjs/shell": "^0.2.1",
+    "@oaksjs/plugin": "^1.0.0",
+    "@oaksjs/shell": "^1.0.0",
     "@playwright/test": "1.58.2",
     "@types/node": "^22.15.0",
     "esbuild": "^0.25.4",
