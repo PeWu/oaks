@@ -1,5 +1,12 @@
 # @oaksjs/plugin
 
+## 0.1.12
+
+### Patch Changes
+
+- Expand `formatSimpleDate`, `formatYear`, and `formatLifespan` qualifier labels to all 15 Topola Viewer locales (`bg`, `cs`, `de`, `en`, `es`, `fi`, `fr`, `hu`, `it`, `nl`, `pl`, `pt`, `ru`, `sv`, `uk`).
+- Add suffix qualifier support in `applyQualifier()` for Finnish (`after`, `between`) and Hungarian (`before`, `after`, `between`).
+
 ## 0.1.11
 
 ### Patch Changes

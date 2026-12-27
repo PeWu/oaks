@@ -1,5 +1,12 @@
 # @oaksjs/devtools
 
+## 0.3.7
+
+### Patch Changes
+
+- Expand the Dev Shell locale selector to all 15 supported locales (`bg`, `cs`, `de`, `en`, `es`, `fi`, `fr`, `hu`, `it`, `nl`, `pl`, `pt`, `ru`, `sv`, `uk`).
+- Updated dependencies: `@oaksjs/plugin@0.1.12`.
+
 ## 0.3.6
 
 ### Patch Changes

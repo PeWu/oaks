@@ -102,14 +102,17 @@ export interface FormatDateOptions {
   compact?: boolean;
 }
 
+type QualifierToken = string | { readonly text: string; readonly suffix?: boolean };
+
 interface QualifierLabels {
-  about: string;
-  before: string;
-  after: string;
-  calculated: string;
-  estimated: string;
+  about: QualifierToken;
+  before: QualifierToken;
+  after: QualifierToken;
+  calculated: QualifierToken;
+  estimated: QualifierToken;
   betweenPrefix: string;
   betweenJoin: string;
+  betweenSuffix?: string;
   fromPrefix: string;
   fromJoin: string;
   born: string;
@@ -117,31 +120,31 @@ interface QualifierLabels {
 }
 
 const QUALIFIER_LABELS: Record<string, QualifierLabels> = {
-  en: {
-    about: 'c. ',
-    before: 'bef. ',
-    after: 'aft. ',
-    calculated: 'calc. ',
-    estimated: 'est. ',
-    betweenPrefix: 'bet. ',
-    betweenJoin: '–',
+  bg: {
+    about: 'ок. ',
+    before: 'преди ',
+    after: 'след ',
+    calculated: 'прибл. ',
+    estimated: 'оц. ',
+    betweenPrefix: 'между ',
+    betweenJoin: ' и ',
     fromPrefix: '',
     fromJoin: '–',
-    born: 'b. ',
-    died: 'd. ',
+    born: 'род. ',
+    died: 'поч. ',
   },
-  pl: {
-    about: 'ok. ',
-    before: 'przed ',
+  cs: {
+    about: 'okolo ',
+    before: 'před ',
     after: 'po ',
-    calculated: 'obl. ',
-    estimated: 'szac. ',
-    betweenPrefix: 'między ',
+    calculated: 'vypočt. ',
+    estimated: 'odhadem ',
+    betweenPrefix: 'mezi ',
     betweenJoin: ' a ',
     fromPrefix: '',
     fromJoin: '–',
-    born: 'ur. ',
-    died: 'zm. ',
+    born: '* ',
+    died: '† ',
   },
   de: {
     about: 'ca. ',
@@ -156,6 +159,46 @@ const QUALIFIER_LABELS: Record<string, QualifierLabels> = {
     born: '* ',
     died: '† ',
   },
+  en: {
+    about: 'c. ',
+    before: 'bef. ',
+    after: 'aft. ',
+    calculated: 'calc. ',
+    estimated: 'est. ',
+    betweenPrefix: 'bet. ',
+    betweenJoin: '–',
+    fromPrefix: '',
+    fromJoin: '–',
+    born: 'b. ',
+    died: 'd. ',
+  },
+  es: {
+    about: 'aprox. ',
+    before: 'antes de ',
+    after: 'después de ',
+    calculated: 'calc. ',
+    estimated: 'est. ',
+    betweenPrefix: 'entre ',
+    betweenJoin: ' y ',
+    fromPrefix: '',
+    fromJoin: '–',
+    born: 'n. ',
+    died: 'f. ',
+  },
+  fi: {
+    about: 'n. ',
+    before: 'ennen ',
+    after: { text: ' jälkeen', suffix: true },
+    calculated: 'lask. ',
+    estimated: 'arv. ',
+    betweenPrefix: '',
+    betweenJoin: '–',
+    betweenSuffix: ' välillä',
+    fromPrefix: '',
+    fromJoin: '–',
+    born: 's. ',
+    died: 'k. ',
+  },
   fr: {
     about: 'v. ',
     before: 'av. ',
@@ -168,6 +211,111 @@ const QUALIFIER_LABELS: Record<string, QualifierLabels> = {
     fromJoin: '–',
     born: 'n. ',
     died: 'd. ',
+  },
+  hu: {
+    about: 'kb. ',
+    before: { text: ' előtt', suffix: true },
+    after: { text: ' után', suffix: true },
+    calculated: 'szám. ',
+    estimated: 'becs. ',
+    betweenPrefix: '',
+    betweenJoin: ' és ',
+    betweenSuffix: ' között',
+    fromPrefix: '',
+    fromJoin: '–',
+    born: 'szül. ',
+    died: '† ',
+  },
+  it: {
+    about: 'circa ',
+    before: 'prima del ',
+    after: 'dopo il ',
+    calculated: 'calc. ',
+    estimated: 'stim. ',
+    betweenPrefix: 'tra ',
+    betweenJoin: ' e ',
+    fromPrefix: '',
+    fromJoin: '–',
+    born: 'n. ',
+    died: 'm. ',
+  },
+  nl: {
+    about: 'ca. ',
+    before: 'voor ',
+    after: 'na ',
+    calculated: 'ber. ',
+    estimated: 'gesch. ',
+    betweenPrefix: 'tussen ',
+    betweenJoin: ' en ',
+    fromPrefix: '',
+    fromJoin: '–',
+    born: 'geb. ',
+    died: 'overl. ',
+  },
+  pl: {
+    about: 'ok. ',
+    before: 'przed ',
+    after: 'po ',
+    calculated: 'obl. ',
+    estimated: 'szac. ',
+    betweenPrefix: 'między ',
+    betweenJoin: ' a ',
+    fromPrefix: '',
+    fromJoin: '–',
+    born: 'ur. ',
+    died: 'zm. ',
+  },
+  pt: {
+    about: 'aprox. ',
+    before: 'antes de ',
+    after: 'após ',
+    calculated: 'calc. ',
+    estimated: 'est. ',
+    betweenPrefix: 'entre ',
+    betweenJoin: ' e ',
+    fromPrefix: '',
+    fromJoin: '–',
+    born: 'n. ',
+    died: 'f. ',
+  },
+  ru: {
+    about: 'ок. ',
+    before: 'до ',
+    after: 'после ',
+    calculated: 'выч. ',
+    estimated: 'оцен. ',
+    betweenPrefix: 'между ',
+    betweenJoin: ' и ',
+    fromPrefix: '',
+    fromJoin: '–',
+    born: 'род. ',
+    died: 'ум. ',
+  },
+  sv: {
+    about: 'ung. ',
+    before: 'före ',
+    after: 'efter ',
+    calculated: 'ber. ',
+    estimated: 'uppsk. ',
+    betweenPrefix: 'mellan ',
+    betweenJoin: ' och ',
+    fromPrefix: '',
+    fromJoin: '–',
+    born: 'f. ',
+    died: 'd. ',
+  },
+  uk: {
+    about: 'бл. ',
+    before: 'до ',
+    after: 'після ',
+    calculated: 'обчисл. ',
+    estimated: 'орієнт. ',
+    betweenPrefix: 'між ',
+    betweenJoin: ' і ',
+    fromPrefix: '',
+    fromJoin: '–',
+    born: 'нар. ',
+    died: 'пом. ',
   },
 };
 
@@ -240,6 +388,11 @@ function formatDateParts(
   return year !== undefined ? String(year) : '';
 }
 
+function formatQualified(value: string, token: QualifierToken): string {
+  if (typeof token === 'string') return `${token}${value}`;
+  return token.suffix ? `${value}${token.text}` : `${token.text}${value}`;
+}
+
 function applyQualifier(
   startText: string,
   qualifier: SimpleDateQualifier | undefined,
@@ -251,19 +404,19 @@ function applyQualifier(
   }
   switch (qualifier) {
     case 'about':
-      return `${labels.about}${startText}`;
+      return formatQualified(startText, labels.about);
     case 'before':
-      return `${labels.before}${startText}`;
+      return formatQualified(startText, labels.before);
     case 'after':
-      return `${labels.after}${startText}`;
+      return formatQualified(startText, labels.after);
     case 'calculated':
-      return `${labels.calculated}${startText}`;
+      return formatQualified(startText, labels.calculated);
     case 'estimated':
-      return `${labels.estimated}${startText}`;
+      return formatQualified(startText, labels.estimated);
     case 'between':
       return endText
-        ? `${labels.betweenPrefix}${startText}${labels.betweenJoin}${endText}`
-        : `${labels.betweenPrefix}${startText}`;
+        ? `${labels.betweenPrefix}${startText}${labels.betweenJoin}${endText}${labels.betweenSuffix ?? ''}`
+        : `${labels.betweenPrefix}${startText}${labels.betweenSuffix ?? ''}`;
     case 'from_to':
       return endText ? `${labels.fromPrefix}${startText}${labels.fromJoin}${endText}` : startText;
   }

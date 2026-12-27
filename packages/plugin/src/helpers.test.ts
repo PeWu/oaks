@@ -73,6 +73,31 @@ describe('@oaksjs/plugin/helpers', () => {
     expect(formatLifespan({ date: { year: 1995 } }, undefined, { locale: 'de' })).toBe('* 1995');
     expect(formatLifespan(undefined, { date: { year: 1945 } }, { locale: 'fr' })).toBe('d. 1945');
     expect(formatLifespan(undefined, undefined)).toBe('');
+
+    // Suffix qualifiers (Finnish / Hungarian) and additional locales
+    expect(formatYear({ year: 1900, qualifier: 'before' }, { locale: 'fi' })).toBe('ennen 1900');
+    expect(formatYear({ year: 1900, qualifier: 'after' }, { locale: 'fi' })).toBe('1900 jälkeen');
+    expect(
+      formatYear({ year: 1900, qualifier: 'between', end: { year: 1910 } }, { locale: 'fi' }),
+    ).toBe('1900–1910 välillä');
+    expect(formatYear({ year: 1900, qualifier: 'before' }, { locale: 'hu' })).toBe('1900 előtt');
+    expect(formatYear({ year: 1900, qualifier: 'after' }, { locale: 'hu' })).toBe('1900 után');
+    expect(
+      formatYear({ year: 1900, qualifier: 'between', end: { year: 1910 } }, { locale: 'hu' }),
+    ).toBe('1900 és 1910 között');
+    expect(formatYear({ year: 1850, qualifier: 'about' }, { locale: 'bg' })).toBe('ок. 1850');
+    expect(formatYear({ year: 1850, qualifier: 'about' }, { locale: 'cs' })).toBe('okolo 1850');
+    expect(formatYear({ year: 1850, qualifier: 'about' }, { locale: 'es-ES' })).toBe('aprox. 1850');
+    expect(formatYear({ year: 1850, qualifier: 'about' }, { locale: 'it' })).toBe('circa 1850');
+    expect(formatYear({ year: 1850, qualifier: 'about' }, { locale: 'nl_NL' })).toBe('ca. 1850');
+    expect(formatYear({ year: 1850, qualifier: 'about' }, { locale: 'pt-BR' })).toBe('aprox. 1850');
+    expect(formatYear({ year: 1850, qualifier: 'about' }, { locale: 'ru' })).toBe('ок. 1850');
+    expect(formatYear({ year: 1850, qualifier: 'about' }, { locale: 'sv' })).toBe('ung. 1850');
+    expect(formatYear({ year: 1850, qualifier: 'about' }, { locale: 'uk' })).toBe('бл. 1850');
+    expect(formatLifespan({ date: { year: 1920 } }, undefined, { locale: 'uk' })).toBe('нар. 1920');
+    expect(formatLifespan(undefined, { date: { year: 1990 } }, { locale: 'nl' })).toBe(
+      'overl. 1990',
+    );
   });
 
   it('indexes and merges SimpleData relationships and detects unfetched frontiers', () => {

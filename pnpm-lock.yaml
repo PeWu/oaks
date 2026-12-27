@@ -307,7 +307,7 @@ importers:
         specifier: ^0.2.9
         version: link:../datasource
       '@oaksjs/plugin':
-        specifier: ^0.1.11
+        specifier: ^0.1.12
         version: link:../plugin
       '@oaksjs/shell':
         specifier: ^0.2.10
