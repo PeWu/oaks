@@ -27,6 +27,10 @@ on:
         description: 'pnpm version to install when package.json has no packageManager field.'
         type: string
         default: '12'
+      pr_number:
+        description: 'Pull request number when invoked on demand via workflow_dispatch.'
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -35,12 +39,53 @@ permissions:
 jobs:
   deploy:
     if: >-
-      github.event.action != 'closed' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      (github.event_name == 'workflow_dispatch' && inputs.pr_number != '') ||
+      (github.event_name == 'pull_request' &&
+        github.event.action != 'closed' &&
+        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     steps:
+      - name: Resolve pull request
+        id: pr
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO_FULL: ${{ github.repository }}
+          INPUT_PR: ${{ inputs.pr_number }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          EVENT_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [[ ! "$INPUT_PR" =~ ^[1-9][0-9]*$ ]]; then
+              echo "Invalid pr_number input: expected a positive integer." >&2
+              exit 1
+            fi
+            PR_JSON="$(gh api "repos/${REPO_FULL}/pulls/${INPUT_PR}")"
+            HEAD_REPO="$(PR_JSON="$PR_JSON" node -p 'JSON.parse(process.env.PR_JSON).head.repo?.full_name ?? ""')"
+            if [ "$HEAD_REPO" != "$REPO_FULL" ]; then
+              echo "Refusing to publish preview for fork PR #${INPUT_PR}." >&2
+              exit 1
+            fi
+            PR_STATE="$(PR_JSON="$PR_JSON" node -p 'JSON.parse(process.env.PR_JSON).state')"
+            if [ "$PR_STATE" != "open" ]; then
+              echo "PR #${INPUT_PR} is ${PR_STATE}; refusing to publish preview." >&2
+              exit 1
+            fi
+            HEAD_SHA="$(PR_JSON="$PR_JSON" node -p 'JSON.parse(process.env.PR_JSON).head.sha')"
+            echo "number=${INPUT_PR}" >> "$GITHUB_OUTPUT"
+            echo "head_sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
+            echo "checkout_ref=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
+          else
+            echo "number=${EVENT_PR}" >> "$GITHUB_OUTPUT"
+            echo "head_sha=${EVENT_SHA}" >> "$GITHUB_OUTPUT"
+            echo "checkout_ref=" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v7
         with:
+          ref: ${{ steps.pr.outputs.checkout_ref }}
           fetch-depth: 0
 
       - name: Detect package manager
@@ -89,7 +134,7 @@ jobs:
           PM: ${{ steps.detect.outputs.pm }}
           PLUGIN_DIR: ${{ inputs.plugin_dir }}
           ENTRY: ${{ inputs.entry }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
         run: |
@@ -157,10 +202,10 @@ jobs:
       - name: Publish preview to gh-pages
         id: publish
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           STUDIO_URL: ${{ inputs.studio_url }}
           PLUGIN_ID: ${{ steps.build.outputs.plugin_id }}
           PREVIEW_DIR: ${{ steps.build.outputs.preview_dir }}
@@ -219,8 +264,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO_FULL: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           PLUGIN_ID: ${{ steps.build.outputs.plugin_id }}
           MARKER: ${{ steps.build.outputs.marker }}
           MANIFEST_URL: ${{ steps.publish.outputs.manifest_url }}
@@ -251,6 +296,7 @@ jobs:
 
   cleanup:
     if: >-
+      github.event_name == 'pull_request' &&
       github.event.action == 'closed' &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
