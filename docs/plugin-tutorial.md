@@ -594,6 +594,46 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 ```
 
+### 4.2.1 Optional: On-Demand PR Previews on GitHub Pages
+
+To test pull requests directly in Topola Studio without running a local dev server, add `.github/workflows/preview.yml` calling the shared reusable workflow `PeWu/oaks/.github/workflows/plugin-preview.yml@main`:
+
+```yaml
+name: PR Preview (GitHub Pages)
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Pull request number to preview'
+        required: true
+        type: string
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release-gh-pages
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    uses: PeWu/oaks/.github/workflows/plugin-preview.yml@main
+    with:
+      pr_number: ${{ github.event.inputs.pr_number || '' }}
+```
+
+- It runs **on demand** for open same-repository PRs (fork PRs are refused), shares the `release-gh-pages` concurrency group so it never races with `release.yml`, and automatically deletes `previews/pr-<N>/` when the PR is closed.
+- For monorepos, pass `plugin_dir` (e.g. `plugins/my-plugin-oaks`) and, if needed, `pre_build_command` (e.g. `pnpm build:packages`).
+- Once merged to `main` (and with GitHub Pages enabled from `gh-pages`), trigger a preview from the Actions tab or via CLI:
+  ```bash
+  gh workflow run preview.yml --repo <user>/<repo> --ref main -f pr_number=<N>
+  ```
+  The workflow posts/updates a PR comment with direct **Open in Topola Studio** and side-by-side comparison links.
+
 ### 4.3 Cut Your First Release (`v0.1.0`)
 
 1. Push your repo to GitHub and enable **GitHub Pages** in *Settings → Pages* (Source: **Deploy from a branch** → `gh-pages` / `/ (root)`).
