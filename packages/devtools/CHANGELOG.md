@@ -1,5 +1,11 @@
 # @oaksjs/devtools
 
+## 1.0.1
+
+### Patch Changes
+
+- Rebuild Dev Shell UI against `@oaksjs/datasource@1.0.1` (WikiTree `getPeople` 1-hop relation fix and API truncation reporting).
+
 ## 1.0.0
 
 ### Major Changes

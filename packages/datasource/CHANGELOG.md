@@ -1,5 +1,12 @@
 # @oaksjs/datasource
 
+## 1.0.1
+
+### Patch Changes
+
+- Avoid 2-hop over-fetching in `WikiTreeDataSource.getPeople` by not combining `nuclear=1` with `ancestors=1`/`descendants=1`.
+- Detect WikiTree `Maximum number of profiles` responses and surface `scope.truncated = true` with `scope.reason` across `getPeople`, `getAncestors`, and `getDescendants`.
+
 ## 1.0.0
 
 ### Major Changes
