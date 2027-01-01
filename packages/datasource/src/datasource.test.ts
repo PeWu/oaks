@@ -252,24 +252,78 @@ function createMockWikiTreeFetch(): typeof fetch {
     const parsed = new URL(urlStr.replace(TEST_CORS_PROXY, ''));
     const action = parsed.searchParams.get('action');
     if (action === 'getPeople') {
-      const keys = (parsed.searchParams.get('keys') ?? '').split(',');
+      const keys = (parsed.searchParams.get('keys') ?? '').split(',').filter(Boolean);
       const anc = Number(parsed.searchParams.get('ancestors') ?? '0');
       const desc = Number(parsed.searchParams.get('descendants') ?? '0');
+      const nuclear = Number(parsed.searchParams.get('nuclear') ?? '0');
       const out: Record<string, WikiTreePerson> = {};
+      const byNumericId = new Map(Object.values(mockWikiTreeDb).map((p) => [p.Id, p]));
+      const addPerson = (p: WikiTreePerson | undefined) => {
+        if (p) out[p.Name] = p;
+      };
       for (const k of keys) {
-        if (mockWikiTreeDb[k]) out[k] = mockWikiTreeDb[k]!;
+        addPerson(mockWikiTreeDb[k]);
       }
-      if (anc > 0) {
-        out['Kowalski-2'] = mockWikiTreeDb['Kowalski-2']!;
-        out['Nowak-3'] = mockWikiTreeDb['Nowak-3']!;
-        if (anc >= 2) {
-          out['Kowalski-4'] = mockWikiTreeDb['Kowalski-4']!;
-          out['Wisniewska-5'] = mockWikiTreeDb['Wisniewska-5']!;
+      let ancFrontier = Object.values(out);
+      for (let g = 0; g < anc; g++) {
+        const next: WikiTreePerson[] = [];
+        for (const p of ancFrontier) {
+          for (const pid of [p.Father, p.Mother]) {
+            const par = pid ? byNumericId.get(pid) : undefined;
+            if (par && !out[par.Name]) {
+              addPerson(par);
+              next.push(par);
+            }
+          }
         }
+        ancFrontier = next;
       }
-      if (desc > 0) {
-        out['Zielinska-1'] = mockWikiTreeDb['Zielinska-1']!;
-        out['Kowalski-8'] = mockWikiTreeDb['Kowalski-8']!;
+      let descFrontier = keys
+        .map((k) => mockWikiTreeDb[k])
+        .filter((p): p is WikiTreePerson => Boolean(p));
+      for (let g = 0; g < desc; g++) {
+        const next: WikiTreePerson[] = [];
+        for (const p of descFrontier) {
+          for (const candidate of Object.values(mockWikiTreeDb)) {
+            if ((candidate.Father === p.Id || candidate.Mother === p.Id) && !out[candidate.Name]) {
+              addPerson(candidate);
+              next.push(candidate);
+            }
+          }
+        }
+        descFrontier = next;
+      }
+      // Mirror WikiTree's real semantics: nuclear expands parents, children, spouses, and siblings
+      // on top of the current result set (so combining nuclear with ancestors/descendants is 2 hops).
+      let nucFrontier = Object.values(out);
+      for (let g = 0; g < nuclear; g++) {
+        const next: WikiTreePerson[] = [];
+        const addNext = (rel: WikiTreePerson | undefined) => {
+          if (rel && !out[rel.Name]) {
+            addPerson(rel);
+            next.push(rel);
+          }
+        };
+        for (const p of nucFrontier) {
+          if (p.Father) addNext(byNumericId.get(p.Father));
+          if (p.Mother) addNext(byNumericId.get(p.Mother));
+          const spouses = p.Spouses
+            ? Array.isArray(p.Spouses)
+              ? p.Spouses
+              : Object.values(p.Spouses)
+            : [];
+          for (const sp of spouses) addNext(mockWikiTreeDb[sp.Name] ?? sp);
+          for (const candidate of Object.values(mockWikiTreeDb)) {
+            if (candidate.Father === p.Id || candidate.Mother === p.Id) addNext(candidate);
+            if (
+              (p.Father && candidate.Father === p.Father) ||
+              (p.Mother && candidate.Mother === p.Mother)
+            ) {
+              addNext(candidate);
+            }
+          }
+        }
+        nucFrontier = next;
       }
       return new Response(JSON.stringify([{ people: out }]), {
         status: 200,
@@ -1264,5 +1318,170 @@ describe('Streaming GEDCOM AST parser (parseGedcomRecords)', () => {
     const descRes = await wtSolo.getDescendants({ personId: 'Solo-1', generations: 2 });
     expect(descRes.scope?.truncated).toBe(false);
     wtSolo.dispose();
+  });
+
+  it('sends minimal 1-hop WikiTree getPeople relation params without combining nuclear with ancestors/descendants', async () => {
+    const calls: Array<{
+      ancestors: string | null;
+      descendants: string | null;
+      nuclear: string | null;
+    }> = [];
+    const baseFetch = createMockWikiTreeFetch();
+    const spyFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const parsed = new URL(String(input).replace(TEST_CORS_PROXY, ''));
+      if (parsed.searchParams.get('action') === 'getPeople') {
+        calls.push({
+          ancestors: parsed.searchParams.get('ancestors'),
+          descendants: parsed.searchParams.get('descendants'),
+          nuclear: parsed.searchParams.get('nuclear'),
+        });
+      }
+      return baseFetch(input, init);
+    });
+
+    const wt = new WikiTreeDataSource({
+      rootWikiTreeId: 'Kowalski-1',
+      onWikiTreeDomain: true,
+      fetchImpl: spyFetch as unknown as typeof fetch,
+    });
+
+    const cases: Array<{
+      label: string;
+      params: Parameters<WikiTreeDataSource['getPeople']>[0];
+      expected: { ancestors: string | null; descendants: string | null; nuclear: string | null };
+    }> = [
+      {
+        label: 'depth 0 with all flags',
+        params: {
+          ids: ['Kowalski-1'],
+          depth: 0,
+          includeParents: true,
+          includeChildren: true,
+          includeSpouses: true,
+          includeSiblings: true,
+        },
+        expected: { ancestors: null, descendants: null, nuclear: null },
+      },
+      {
+        label: 'depth 1 with no flags',
+        params: { ids: ['Kowalski-1'], depth: 1 },
+        expected: { ancestors: null, descendants: null, nuclear: null },
+      },
+      {
+        label: 'parents only',
+        params: { ids: ['Kowalski-1'], depth: 1, includeParents: true },
+        expected: { ancestors: '1', descendants: null, nuclear: null },
+      },
+      {
+        label: 'children only',
+        params: { ids: ['Kowalski-1'], depth: 1, includeChildren: true },
+        expected: { ancestors: null, descendants: '1', nuclear: null },
+      },
+      {
+        label: 'parents + children',
+        params: { ids: ['Kowalski-1'], depth: 1, includeParents: true, includeChildren: true },
+        expected: { ancestors: '1', descendants: '1', nuclear: null },
+      },
+      {
+        label: 'spouses only',
+        params: { ids: ['Kowalski-1'], depth: 1, includeSpouses: true },
+        expected: { ancestors: null, descendants: null, nuclear: '1' },
+      },
+      {
+        label: 'siblings only',
+        params: { ids: ['Kowalski-1'], depth: 1, includeSiblings: true },
+        expected: { ancestors: null, descendants: null, nuclear: '1' },
+      },
+      {
+        label: 'parents + spouses',
+        params: { ids: ['Kowalski-1'], depth: 1, includeParents: true, includeSpouses: true },
+        expected: { ancestors: null, descendants: null, nuclear: '1' },
+      },
+      {
+        label: 'children + siblings',
+        params: { ids: ['Kowalski-1'], depth: 1, includeChildren: true, includeSiblings: true },
+        expected: { ancestors: null, descendants: null, nuclear: '1' },
+      },
+      {
+        label: 'all directions',
+        params: {
+          ids: ['Kowalski-1'],
+          depth: 1,
+          includeParents: true,
+          includeChildren: true,
+          includeSpouses: true,
+          includeSiblings: true,
+        },
+        expected: { ancestors: null, descendants: null, nuclear: '1' },
+      },
+    ];
+
+    for (const c of cases) {
+      calls.length = 0;
+      await wt.getPeople(c.params);
+      expect(calls, c.label).toEqual([c.expected]);
+    }
+
+    // Verify all-directions query still returns exact 1-hop neighborhood without grandparents
+    const allOneHop = await wt.getPeople({
+      ids: ['Kowalski-1'],
+      depth: 1,
+      includeParents: true,
+      includeChildren: true,
+      includeSpouses: true,
+      includeSiblings: true,
+    });
+    const names = new Set(allOneHop.data.people.map((p) => p.Name));
+    expect(names).toEqual(
+      new Set(['Kowalski-1', 'Kowalski-2', 'Nowak-3', 'Zielinska-1', 'Kowalski-8']),
+    );
+    expect(allOneHop.scope?.truncated).toBe(false);
+    expect(allOneHop.scope?.reason).toBeUndefined();
+    wt.dispose();
+  });
+
+  it('detects WikiTree Maximum number of profiles truncation and surfaces scope.truncated and reason', async () => {
+    const statusText = 'Maximum number of profiles (1000) reached.';
+    const truncatedFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify([
+            {
+              status: statusText,
+              people: {
+                '1': { Id: 1, Name: 'Solo-1', FirstName: 'Solo', Father: 0, Mother: 0 },
+              },
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+
+    const wt = new WikiTreeDataSource({
+      rootWikiTreeId: 'Solo-1',
+      onWikiTreeDomain: true,
+      fetchImpl: truncatedFetch as unknown as typeof fetch,
+    });
+
+    const peopleRes = await wt.getPeople({
+      ids: ['Solo-1'],
+      depth: 1,
+      includeParents: true,
+      includeChildren: true,
+      includeSpouses: true,
+      includeSiblings: true,
+    });
+    expect(peopleRes.scope?.truncated).toBe(true);
+    expect(peopleRes.scope?.reason).toBe(statusText);
+
+    const ancRes = await wt.getAncestors({ personId: 'Solo-1', generations: 5 });
+    expect(ancRes.scope?.truncated).toBe(true);
+    expect(ancRes.scope?.reason).toBe(statusText);
+
+    const descRes = await wt.getDescendants({ personId: 'Solo-1', generations: 3 });
+    expect(descRes.scope?.truncated).toBe(true);
+    expect(descRes.scope?.reason).toBe(statusText);
+
+    wt.dispose();
   });
 });

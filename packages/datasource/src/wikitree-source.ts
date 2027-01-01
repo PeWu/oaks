@@ -25,6 +25,7 @@ export const WIKITREE_APP_ID = 'oaks';
 export const WIKITREE_PHOTO_BASE = 'https://www.wikitree.com';
 
 const WIKITREE_ID_RE = /^[\p{L}][\p{L}\p{M}0-9_' .-]{0,80}-\d+$/u;
+const WIKITREE_MAX_PROFILES_RE = /^Maximum number of profiles\b/i;
 
 const DEFAULT_FIELDS = [
   'Id',
@@ -107,6 +108,7 @@ interface WikiTreeResultByKeyEntry {
 }
 
 interface WikiTreeGetPeopleResponse {
+  status?: string;
   people?: Record<string, RawWikiTreePerson> | RawWikiTreePerson[];
   resultByKey?: Record<string, WikiTreeResultByKeyEntry>;
 }
@@ -347,9 +349,11 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
     people: WikiTreePerson[];
     rawPeople: RawWikiTreePerson[];
     resultByKey?: Record<string, WikiTreeResultByKeyEntry>;
+    truncated: boolean;
+    truncationReason?: string;
   }> {
     const uniqueKeys = Array.from(new Set(keys.filter(Boolean)));
-    if (uniqueKeys.length === 0) return { people: [], rawPeople: [] };
+    if (uniqueKeys.length === 0) return { people: [], rawPeople: [], truncated: false };
     const json = (await this.callApi(
       {
         action: 'getPeople',
@@ -361,6 +365,9 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
     )) as WikiTreeGetPeopleResponse | WikiTreeGetPeopleResponse[];
 
     const container = Array.isArray(json) ? json[0] : json;
+    const status = typeof container?.status === 'string' ? container.status.trim() : '';
+    const truncated = WIKITREE_MAX_PROFILES_RE.test(status);
+    const truncationReason = truncated ? status : undefined;
     const rawPeopleField = container?.people;
     const rawPeople: RawWikiTreePerson[] = Array.isArray(rawPeopleField)
       ? rawPeopleField
@@ -376,6 +383,8 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
       people,
       rawPeople,
       resultByKey: container?.resultByKey,
+      truncated,
+      ...(truncationReason ? { truncationReason } : {}),
     };
   }
 
@@ -430,27 +439,35 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
   ): Promise<SubgraphResponse<WikiTreeData>> {
     if (options?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const depth = Math.max(0, Math.floor(params.depth ?? 0));
-    const relations = {
-      ...(params.includeParents ? { ancestors: '1' } : {}),
-      ...(params.includeChildren ? { descendants: '1' } : {}),
-      ...(params.includeSpouses ||
-      params.includeSiblings ||
-      params.includeChildren ||
-      params.includeParents
+    // WikiTree `nuclear=1` already returns 1-hop parents, children, spouses, and siblings.
+    // Never combine `nuclear=1` with `ancestors=1` or `descendants=1`, which expands
+    // `nuclear=1` on top of those relatives (effectively 2 hops).
+    const relations: Record<string, string> =
+      params.includeSpouses || params.includeSiblings
         ? { nuclear: '1' }
-        : {}),
-    };
+        : {
+            ...(params.includeParents ? { ancestors: '1' } : {}),
+            ...(params.includeChildren ? { descendants: '1' } : {}),
+          };
     // Only rows from this query establish relationships. A cached profile does
     // not mean its neighborhood has been expanded (especially for flat rows).
     const result = new Map<string, WikiTreePerson>();
     let frontier = [...new Set(params.ids)];
+    let apiTruncated = false;
+    let truncationReason: string | undefined;
     for (let step = 0; frontier.length && (step === 0 || step < depth); step++) {
       if (options?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      const { people, rawPeople, resultByKey } = await this.fetchPeopleApiRaw(
-        frontier,
-        depth ? relations : {},
-        options?.signal,
-      );
+      const {
+        people,
+        rawPeople,
+        resultByKey,
+        truncated: stepTruncated,
+        truncationReason: stepReason,
+      } = await this.fetchPeopleApiRaw(frontier, depth ? relations : {}, options?.signal);
+      if (stepTruncated) {
+        apiTruncated = true;
+        truncationReason ??= stepReason;
+      }
       const byName = new Map(people.map((p) => [p.Name, p]));
       const byId = new Map<number, WikiTreePerson>();
       const byParent = new Map<number, WikiTreePerson[]>();
@@ -504,11 +521,15 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
         }
       }
       if (missingParents.size) {
-        const parents = await this.fetchPeopleApi(
-          [...missingParents].map(String),
-          {},
-          options?.signal,
-        );
+        const {
+          people: parents,
+          truncated: parentsTruncated,
+          truncationReason: parentsReason,
+        } = await this.fetchPeopleApiRaw([...missingParents].map(String), {}, options?.signal);
+        if (parentsTruncated) {
+          apiTruncated = true;
+          truncationReason ??= parentsReason;
+        }
         for (const parent of parents) {
           if (parent.Id && missingParents.has(parent.Id)) add(parent);
         }
@@ -518,7 +539,8 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
 
     return this.wrapData(Array.from(result.values()), false, {
       rootPersonId: params.ids[0],
-      truncated: false,
+      truncated: apiTruncated,
+      ...(truncationReason ? { reason: truncationReason } : {}),
     });
   }
 
@@ -538,6 +560,8 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
       people: fetched,
       rawPeople,
       resultByKey,
+      truncated: apiTruncated,
+      truncationReason,
     } = await this.fetchPeopleApiRaw(
       [params.personId],
       gens > 0 ? { ancestors: String(gens) } : {},
@@ -558,7 +582,8 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
       return this.wrapData([], false, {
         rootPersonId: params.personId,
         ancestorGenerations: gens,
-        truncated: false,
+        truncated: apiTruncated,
+        ...(truncationReason ? { reason: truncationReason } : {}),
       });
     }
 
@@ -584,17 +609,20 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
       frontier = next;
     }
 
-    const truncated = frontier.some(
-      (person) =>
-        Boolean(person.Father && person.Father > 0) ||
-        Boolean(person.Mother && person.Mother > 0) ||
-        normalizeCollection(person.Parents).some((par) => par.Name && !included.has(par.Name)),
-    );
+    const truncated =
+      apiTruncated ||
+      frontier.some(
+        (person) =>
+          Boolean(person.Father && person.Father > 0) ||
+          Boolean(person.Mother && person.Mother > 0) ||
+          normalizeCollection(person.Parents).some((par) => par.Name && !included.has(par.Name)),
+      );
 
     return this.wrapData(Array.from(included.values()), false, {
       rootPersonId: params.personId,
       ancestorGenerations: gens,
       truncated,
+      ...(truncationReason ? { reason: truncationReason } : {}),
     });
   }
 
@@ -614,6 +642,8 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
       people: fetched,
       rawPeople,
       resultByKey,
+      truncated: apiTruncated,
+      truncationReason,
     } = await this.fetchPeopleApiRaw(
       [params.personId],
       gens > 0 ? { descendants: String(gens), nuclear: '1' } : {},
@@ -643,7 +673,8 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
       return this.wrapData([], false, {
         rootPersonId: params.personId,
         descendantGenerations: gens,
-        truncated: false,
+        truncated: apiTruncated,
+        ...(truncationReason ? { reason: truncationReason } : {}),
       });
     }
 
@@ -677,18 +708,21 @@ export class WikiTreeDataSource implements DataSource<'wikitree'> {
       frontier = next;
     }
 
-    const truncated = frontier.some((person) => {
-      const children: WikiTreePerson[] = [
-        ...normalizeCollection(person.Children),
-        ...(person.Id ? (byParentNumId.get(person.Id) ?? []) : []),
-      ];
-      return children.some((ch) => ch.Name && !included.has(ch.Name));
-    });
+    const truncated =
+      apiTruncated ||
+      frontier.some((person) => {
+        const children: WikiTreePerson[] = [
+          ...normalizeCollection(person.Children),
+          ...(person.Id ? (byParentNumId.get(person.Id) ?? []) : []),
+        ];
+        return children.some((ch) => ch.Name && !included.has(ch.Name));
+      });
 
     return this.wrapData(Array.from(included.values()), false, {
       rootPersonId: params.personId,
       descendantGenerations: gens,
       truncated,
+      ...(truncationReason ? { reason: truncationReason } : {}),
     });
   }
 
